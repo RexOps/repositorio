@@ -31,7 +31,7 @@ local $ENV{REPO_CONFIG} = encode_json({
 {
   local $ENV{REPO_NAME} = 'docker';
   my $docker = Test::Mojo->new('Rex::Repositorio::Server::Docker');
-  $docker->get_ok('/v1/_ping')->status_is(200)->content_is('true');
+  $docker->get_ok('/v2/')->status_is(200)->json_is({});
 }
 
 done_testing();
