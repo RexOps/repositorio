@@ -212,6 +212,10 @@ sub _download_binary_file {
         type     => BOOLEAN,
         optional => 1,
       },
+      missing_ok => {
+        type     => BOOLEAN,
+        optional => 1,
+      },
     }
   );
 
@@ -273,6 +277,7 @@ sub _download_binary_file {
 
     if ( !$resp->is_success ) {
       unlink $option{dest};
+      return if $option{missing_ok} && $resp->code == 404;
       $self->app->logger->error("_download_binary_file: $option{url} failed with status: " . $resp->status_line);
       $retry_count++;
       if ($retry_count <= $max_retries) {

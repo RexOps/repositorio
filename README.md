@@ -82,6 +82,11 @@ To mirror every configured directory, you can use the **all** keyword.
 repositorio --mirror --repo=all
 ```
 
+APT mirrors verify indexes and packages against the strongest available
+checksum. Install `xz` on the mirror host to download packages from suites
+that publish their package index only as `Packages.xz`, such as Debian 13
+security updates. APT mirrors refresh their release metadata on every run.
+
 To reload the metadata of a repository there is the *--update-metadata* option.
 
 ```

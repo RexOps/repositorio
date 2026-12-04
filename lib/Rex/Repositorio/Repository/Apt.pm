@@ -3,408 +3,365 @@
 #
 # vim: set ts=2 sw=2 tw=0:
 # vim: set expandtab:
+#
 
 package Rex::Repositorio::Repository::Apt;
 
 use Moose;
-use Try::Tiny;
-use File::Basename qw'basename dirname';
-use Data::Dumper;
-use Digest::SHA;
 use Carp;
-use Params::Validate qw(:all);
+use Digest::MD5;
+use Digest::SHA;
+use Fcntl qw(LOCK_EX);
+use File::Basename qw(basename dirname);
+use File::Path qw(make_path);
 use File::Spec;
+use File::Temp;
 use IO::All;
+use IO::Uncompress::Bunzip2 qw(bunzip2 $Bunzip2Error);
+use Params::Validate qw(:all);
 
 # VERSION
 
 extends "Rex::Repositorio::Repository::Base";
 
+my @hash_fields = qw(SHA512 SHA256 SHA1 SHA1Sum MD5Sum);
+my %hash_lengths = ( SHA512 => 128, SHA256 => 64, SHA1 => 40, SHA1Sum => 40, MD5Sum => 32 );
+my @index_extensions = qw(.gz .xz .bz2);
+my @compressed_extensions = ( @index_extensions, qw(.zst .lz4) );
+my $compressed_extension = join '|', map { quotemeta $_ } @compressed_extensions;
+
 sub mirror {
   my ( $self, %option ) = @_;
 
-  $self->repo->{url} =~ s/\/$//;
-  $self->repo->{local} =~ s/\/$//;
-  my $name = $self->repo->{name};
+  my $base_url = $self->repo->{url};
+  return unless $base_url;
+  $base_url =~ s{/$}{};
+  my $dist = _relative_path( $self->repo->{dist} );
+  my @archs = split /\s*,\s*/, $self->repo->{arch};
+  my @components = split /\s*,\s*/, ( $self->repo->{components} // $self->repo->{component} );
+  confess 'Configure at least one APT architecture and component' unless @archs && @components;
+  my %requested_archs = map { $_ => 1 } @archs;
+  my $images = ( $self->repo->{images} // '' ) eq 'true';
 
-  my $dist = $self->repo->{dist};
+  my $repo_dir = $self->app->get_repo_dir( repo => $self->repo->{name} );
+  my $suite_dir = File::Spec->catdir( $repo_dir, 'dists', $dist );
+  my $suite_url = "$base_url/dists/$dist";
+  make_path($suite_dir);
+  open my $lock, '>>', "$suite_dir/.repositorio.lock" or confess "Cannot open APT mirror lock: $!";
+  flock $lock, LOCK_EX or confess "Cannot lock $suite_dir: $!";
+  my $staging = File::Temp->newdir( '.repositorio-XXXXXX', DIR => $suite_dir );
 
-  my @archs = split /, ?/, $self->repo->{arch};
-
-  ##############################################################################
-  # get meta data
-  ##############################################################################
-  my $url      = $self->repo->{url} . "/dists/${dist}";
-  my $contents = $self->download("$url/Release");
-  my $ref      = $self->_parse_debian_release_file($contents);
-  my $arch     = $self->repo->{arch};
-
-  $self->app->logger->notice('Downloading metadata...');
-
-  my $destbase     = $self->app->get_repo_dir(repo => $self->repo->{name});
-
-  # try download Release and Release.gpg
-  try {
-    $self->download_metadata(
-      url   => $url . '/Release',
-      dest  => File::Spec->catfile('dists',$dist,'Release'),
-      force => $option{update_metadata},
+  $self->app->logger->notice("Downloading APT metadata for $dist...");
+  my %release_files;
+  for my $file (qw(InRelease Release Release.gpg)) {
+    next if $file eq 'Release.gpg' && !$release_files{Release};
+    $release_files{$file} = $self->_fetch_apt_file(
+      "$suite_url/$file", "$staging/$file", missing_ok => 1,
     );
+  }
+  confess "Neither InRelease nor Release is available at $suite_url"
+    unless $release_files{InRelease} || $release_files{Release};
 
-    $self->app->logger->info("1/2 ${url}");
+  my $detached = $release_files{Release} ? io("$staging/Release")->binary->all : undef;
+  my $release_text = $release_files{InRelease}
+    ? _cleartext_release( io("$staging/InRelease")->binary->all )
+    : $detached;
+  if ( $release_files{InRelease} && defined $detached ) {
+    confess "InRelease and Release describe different snapshots at $suite_url"
+      if _normalize_cleartext($detached) ne _normalize_cleartext($release_text);
+  }
+  my $release = $self->_parse_debian_release_file($release_text);
+  confess "No supported checksum section in the APT Release at $suite_url"
+    unless grep { @{ $release->{$_} // [] } } @hash_fields;
+  my $by_hash = lc( $release->{'Acquire-By-Hash'} // '' ) eq 'yes';
 
-    $self->download_metadata(
-      url   => $url . '/Release.gpg',
-      dest  => File::Spec->catfile('dists', $dist, 'Release.gpg'),
-      force => $option{update_metadata},
+  # Some archives publish a separate index for architecture-independent packages.
+  my @index_archs = @archs;
+  push @index_archs, 'all' unless grep { $_ eq 'all' } @archs;
+  my $arch_pattern = join '|', map { quotemeta $_ } @index_archs;
+  my $component_pattern = join '|', map { quotemeta _relative_path($_) } @components;
+  my $selected = qr{\A(?:Contents-(?:udeb-)?(?:$arch_pattern)(?:\.|\z)|
+    (?:$component_pattern)/(?:i18n/|dep11/(?:Components-(?:$arch_pattern)\.|icons-)|
+      cnf/Commands-(?:$arch_pattern)(?:\.|\z)|Contents-(?:udeb-)?(?:$arch_pattern)(?:\.|\z)|
+      binary-(?:$arch_pattern)/))}x;
+  my $installer = qr{\A(?:$component_pattern)/(?:debian-installer/binary-(?:$arch_pattern)/|
+    ubuntu-installer/binary-(?:$arch_pattern)/|installer-(?:$arch_pattern)/current/images/SHA256SUMS\z)}x;
+
+  my %entries;
+  for my $field (@hash_fields) {
+    for my $entry ( @{ $release->{$field} // [] } ) {
+      my $file = $entry->{file};
+      next unless $file =~ $selected || ( $images && $file =~ $installer );
+      next if $file =~ m{(?:^|/)[^/]+\.diff/};
+      $entries{$file} //= $entry;
+    }
+  }
+  # The Release file may include checksums for virtual uncompressed variants.
+  # Only fetch a plain index if a compressed variant could not be fetched.
+  my @files = sort {
+    ( $b =~ /(?:$compressed_extension)\z/ ) <=> ( $a =~ /(?:$compressed_extension)\z/ )
+      || $a cmp $b
+  } keys %entries;
+  my ( %staged, %hashed );
+  for my $file (@files) {
+    next if grep { $staged{"$file$_"} } @compressed_extensions;
+    my $entry = $entries{$file};
+    my $directory = dirname($file);
+    my $hash_path = $by_hash ? join( '/',
+      ( $directory eq '.' ? () : $directory ), 'by-hash', $entry->{algorithm}, $entry->{checksum},
+    ) : undef;
+    my $destination = "$staging/$file";
+    my $reused = !$option{update_metadata} && (
+      ( defined $hash_path && _reuse_apt_file( "$suite_dir/$hash_path", $destination, $entry ) )
+      || _reuse_apt_file( "$suite_dir/$file", $destination, $entry )
     );
-
-    $self->app->logger->info("2/2 ${url}");
-
-  }
-  catch {
-    $self->app->logger->info("2/2 ${url}");
-    $self->app->logger->error($_);
-  };
-
-
-  $self->app->logger->notice('Downloading file listing...');
-  my $f_count = 0;
-  my $f_total = scalar( @{ $ref->{SHA1} || $ref->{SHA1Sum} } );
-
-  for my $file_data ( @{ $ref->{SHA1} || $ref->{SHA1Sum} } ) {
-
-    my $file_url = $url . "/" . $file_data->{file};
-    my $file     = $file_data->{file};
-
-    $f_count++;
-    $self->app->logger->info("${f_count}/${f_total} ${file_url}");
-
-    my $arch_str = join( "|", @archs );
-    my $regexp   = qr{i18n|((Contents|binary|installer)\-(udeb-)?($arch_str))};
-    next
-      if ( $file_data->{file} !~ $regexp );
-
-    try {
-      $self->download_metadata(
-        url   => $file_url,
-        dest  => File::Spec->catfile('dists',$dist,$file),
-        force => $option{update_metadata},
-      );
-    }
-    catch {
-      $self->app->logger->info(
-        "Can't find the url: $file_url. " . "This should be no problem." );
-      $self->app->logger->info($_);
-    };
+    $staged{$file} = $reused
+      || ( defined $hash_path && $self->_fetch_apt_file(
+        "$suite_url/$hash_path", $destination, entry => $entry, missing_ok => 1,
+      ) )
+      || $self->_fetch_apt_file( "$suite_url/$file", $destination, entry => $entry, missing_ok => 1 );
+    $hashed{$file} = $hash_path if $staged{$file} && defined $hash_path;
   }
 
-  ##############################################################################
-  # download packages
-  ##############################################################################
-  if ( $option{update_files} || $option{force} ) {
+  my %replacements;
+  for my $component (@components) {
+    for my $arch (@index_archs) {
+      my $path = "$component/binary-$arch/Packages";
+      my $index = _package_index( \%staged, $path );
+      next if !$requested_archs{$arch} && !grep { exists $entries{"$path$_"} } ( '', @compressed_extensions );
+      confess "No usable package index for $dist/$component/$arch at $suite_url" unless $index;
+      next unless $option{update_files} || $option{force};
+      $self->_mirror_apt_packages( $base_url, $repo_dir, "$staging/$index", $option{force}, \%replacements );
 
-    my @components;
-    if ( exists $self->repo->{components} ) {
-      @components = split /, ?/, $self->repo->{components};
-    }
-    else {
-      @components = ( $self->repo->{component} );
-    }
-    for my $component (@components) {
+      next unless $images && $component eq 'main' && $arch ne 'all';
+      my $udeb = _package_index( \%staged, "$component/debian-installer/binary-$arch/Packages" )
+        || _package_index( \%staged, "$component/ubuntu-installer/binary-$arch/Packages" );
+      confess "No usable installer package index for $dist/$arch at $suite_url" unless $udeb;
+      $self->_mirror_apt_packages( $base_url, $repo_dir, "$staging/$udeb", $option{force}, \%replacements );
 
-      my $local_components_path = File::Spec->catdir(
-        $self->app->get_repo_dir( repo => $self->repo->{name} ),
-        'dists',$dist,$component);
-
-      for my $arch (@archs) {
-        $self->app->logger->debug(
-          "Processing ($name, $component) $dist / $arch");
-
-        my $local_packages_path = File::Spec->catfile(
-          $local_components_path, "binary-$arch", 'Packages.gz');
-
-        $self->app->logger->debug("Reading: $local_packages_path");
-        my $content = $self->gunzip( io($local_packages_path)->binary->all );
-        my $package_ref = $self->_parse_debian_package_file($content);
-
-        $self->app->logger->notice("Downloading packages for ${component} (${arch})...");
-        my $p_count = 0;
-        my $p_total = scalar( @{$package_ref} );
-
-        for my $package ( @{$package_ref} ) {
-          my $package_url  = $self->repo->{url} . "/" . $package->{Filename};
-          my $package_name = $package->{Package};
-
-          $p_count++;
-          $self->app->logger->info("${p_count}/$p_total ${package_url}");
-
-          my $local_file = File::Spec->catfile($package->{Filename});
-          $self->download_package(
-            url  => $package_url,
-            name => $package_name,
-            dest => $local_file,
-            cb   => sub {
-              $self->_checksum( @_, "sha1",
-                ( $package->{SHA1} || $package->{SHA1Sum} ) );
-            },
-            force       => $option{force},
-            update_file => $option{update_files},
-          );
-        }
+      my $image_dir = "$component/installer-$arch/current/images";
+      my $sums = "$image_dir/SHA256SUMS";
+      unless ( $staged{$sums} ) {
+        $staged{$sums} = $self->_fetch_apt_file( "$suite_url/$sums", "$staging/$sums" );
       }
-
-      if ( exists $self->repo->{images} && $self->repo->{images} eq "true" ) {
-
-        # installer components
-        for my $arch (@archs) {
-
-          next if ( "\L$arch" eq "all" );
-          next if ( "\L$component" ne "main" );
-
-          $self->app->logger->debug(
-            "Processing installer ($name, $component) $dist / $arch");
-
-          my $local_packages_path;
-          if (
-            -d File::Spec->catdir( $local_components_path, "debian-installer" )
-            )
-          {
-            $local_packages_path = File::Spec->catfile(
-              $local_components_path, "debian-installer",
-              "binary-$arch",         "Packages.gz"
-            );
-          }
-          elsif (
-            -d File::Spec->catdir( $local_components_path, "ubuntu-installer" )
-            )
-          {
-            $local_packages_path = File::Spec->catfile(
-              $local_components_path, "ubuntu-installer",
-              "binary-$arch",         "Packages.gz"
-            );
-          }
-          else {
-            $self->app->logger->error(
-              "Can't find Package.gz file for installer.");
-            confess "Can't find Package.gz file for installer.";
-          }
-
-          $self->app->logger->debug("Reading: $local_packages_path");
-          my $content = $self->gunzip( io($local_packages_path)->binary->all );
-          my $package_ref = $self->_parse_debian_package_file($content);
-
-          $self->app->logger->notice("Downloading installer packages for ${component} (${arch})...");
-          my $p_count = 0;
-          my $p_total = scalar( @{$package_ref} );
-
-          for my $package ( @{$package_ref} ) {
-            my $package_url  = $self->repo->{url} . "/" . $package->{Filename};
-            my $package_name = $package->{Package};
-
-            $p_count++;
-            $self->app->logger->info("${p_count}/${p_total} ${package_url}");
-
-            my $local_file = File::Spec->catfile($package->{Filename});
-            $self->download_package(
-              url  => $package_url,
-              name => $package_name,
-              dest => $local_file,
-              cb   => sub {
-                $self->_checksum( @_, "sha1",
-                  ( $package->{SHA1} || $package->{SHA1Sum} ) );
-              },
-              force => $option{update_files}
-            );
-          }
-
-          my $local_file_path =
-            File::Spec->catfile( $local_components_path, "installer-$arch",
-            "current", "images" );
-
-          $self->app->logger->debug( "Looking for SHA256SUMS file: "
-              . File::Spec->catfile( $local_file_path, "SHA256SUMS" ) );
-          if ( !-f File::Spec->catfile( $local_file_path, "SHA256SUMS" ) ) {
-            $self->app->logger->error(
-              "need to download SHA256SUMS file, because it was not listed in Release file"
-            );
-            my $remote_sha256sums = $local_file_path . "/SHA256SUMS";
-            my $repo_root =
-              $self->app->get_repo_dir( repo => $self->repo->{name} );
-            $self->app->logger->debug("Found repo root: $repo_root");
-            $remote_sha256sums =~ s/^\Q$repo_root\E//;
-
-            my $local_sha256sums_rel = File::Spec->catfile(
-              $remote_sha256sums);
-
-            $remote_sha256sums = $self->repo->{url} . $remote_sha256sums;
-
-            $self->app->logger->debug(
-              "sha256sums download location: $remote_sha256sums -> $local_sha256sums_rel"
-            );
-
-            $self->download_metadata(
-              url  => $remote_sha256sums,
-              dest => $local_sha256sums_rel,
-            );
-          }
-
-          my $file_ref =
-            $self->_parse_sha256sum_file( File::Spec->catfile($local_file_path, 'SHA256SUMS' ));
-
-          $self->app->logger->notice("Downloading installer image files for ${component} (${arch})...");
-          my $f_count = 0;
-          my $f_total = scalar( @{$package_ref} );
-
-          for my $file ( @{$file_ref} ) {
-            my $file_url =
-                $self->repo->{url}
-              . "/dists/$dist/$component/installer-$arch/current/images/"
-              . $file->{file};
-            my $file_name = $file->{file};
-
-            $f_count++;
-            $self->app->logger->info("${f_count}/$f_total ${file_url}");
-
-            my $local_file = File::Spec->catfile( $self->repo->{local},
-              "dists", $dist, $component, "installer-$arch", "current",
-              "images", $file->{file} );
-            $self->download_package(
-              url  => $file_url,
-              name => $file_name,
-              dest => $local_file,
-              cb   => sub {
-                $self->_checksum( @_, "sha256", $file->{sha256} );
-              },
-              force => $option{update_files}
-            );
-          }
-        }
-      }
-    }
-  }
-  ##############################################################################
-  # download rest of metadata
-  ##############################################################################
-
-  $self->app->logger->notice("Downloading rest of metadata...");
-  my $m_count = 0;
-  my $m_total = ( 2 * scalar(@archs) );
-
-  for my $arch (@archs) {
-    for my $suffix (qw/bz2 gz/) {
-      my $file_url = $url . "/Contents-$arch.$suffix";
-      my $file     = "Contents-$arch.$suffix";
-
-      $m_count++;
-      $self->app->logger->info("${m_count}/$m_total ${file_url}");
-
-      try {
-        $self->download_metadata(
-          url   => $file_url,
-          dest  => File::Spec->catfile('dists',$dist,$file),
-          force => $option{update_metadata},
+      for my $image ( @{ $self->_parse_sha256sum_file("$staging/$sums") } ) {
+        my $file = "$image_dir/$image->{file}";
+        $self->_fetch_apt_file(
+          "$suite_url/$file", "$suite_dir/$file", entry => $image, reuse => !$option{force},
+          replacements => \%replacements,
         );
       }
-      catch {
-        $self->app->logger->error($_);
-      };
     }
   }
 
+  # Publish the verified payload and immutable indexes before the new Release.
+  for my $file ( sort keys %replacements ) {
+    _publish_apt_file( "$replacements{$file}", $file );
+  }
+  for my $file ( sort keys %hashed ) {
+    my $hash_file = "$suite_dir/$hashed{$file}";
+    next if -f $hash_file && _apt_file_matches( $hash_file, $entries{$file} );
+    my $stage_hash = "$staging/$hashed{$file}";
+    make_path( dirname($stage_hash) );
+    link "$staging/$file", $stage_hash or confess "Cannot link $stage_hash: $!";
+    _publish_apt_file( $stage_hash, $hash_file );
+  }
+  for my $file ( ( sort keys %staged ), qw(Release.gpg Release InRelease) ) {
+    my $destination = "$suite_dir/$file";
+    if ( $staged{$file} || $release_files{$file} ) {
+      _publish_apt_file( "$staging/$file", $destination );
+    }
+    elsif ( -e $destination || -l $destination ) {
+      unlink $destination or confess "Cannot remove stale $destination: $!";
+    }
+  }
+}
+
+sub _fetch_apt_file {
+  my ( $self, $url, $destination, %option ) = @_;
+  my $entry = $option{entry};
+  my $replacements = $option{replacements};
+  if ( $replacements && exists $replacements->{$destination} ) {
+    confess "Conflicting APT checksums for $url"
+      unless _apt_file_matches( "$replacements->{$destination}", $entry );
+    return 1;
+  }
+  return 1 if $option{reuse} && _apt_file_matches( $destination, $entry );
+
+  my $directory = dirname($destination);
+  make_path($directory);
+  my $temp = File::Temp->new( TEMPLATE => '.download-XXXXXX', DIR => $directory );
+  close $temp or confess "Cannot close $temp: $!";
+  $self->_download_binary_file(
+    url => $url, dest => "$temp", force => 1, missing_ok => ( $option{missing_ok} // 0 ),
+  );
+  unless ( -f "$temp" ) {
+    return 0 if $option{missing_ok};
+    confess "Required APT file was not downloaded: $url";
+  }
+  confess "APT checksum or size mismatch for $url" if $entry && !_apt_file_matches( "$temp", $entry );
+  if ( $replacements && -f $destination ) {
+    $replacements->{$destination} = $temp;
+    return 1;
+  }
+  _publish_apt_file( "$temp", $destination );
+  return 1;
+}
+
+sub _reuse_apt_file {
+  my ( $source, $destination, $entry ) = @_;
+  return 0 unless !-l $source && _apt_file_matches( $source, $entry );
+  make_path( dirname($destination) );
+  return link $source, $destination;
+}
+
+sub _publish_apt_file {
+  my ( $source, $destination ) = @_;
+  make_path( dirname($destination) );
+  rename $source, $destination or confess "Cannot publish $destination: $!";
+}
+
+sub _apt_file_matches {
+  my ( $file, $entry ) = @_;
+  return 0 unless -f $file && ( !defined $entry->{size} || -s $file == $entry->{size} );
+  my $algorithm = $entry->{algorithm};
+  my $digest = $algorithm eq 'MD5Sum' ? Digest::MD5->new : Digest::SHA->new( substr( $algorithm, 3 ) );
+  open my $fh, '<:raw', $file or confess "Cannot read $file: $!";
+  return $digest->addfile($fh)->hexdigest eq $entry->{checksum};
+}
+
+sub _package_index {
+  my ( $indexes, $path ) = @_;
+  my ($index) = grep { $indexes->{$_} } map { "$path$_" } ( @index_extensions, '' );
+  return $index;
+}
+
+sub _read_package_index {
+  my ( $self, $file ) = @_;
+  if ( $file =~ /\.gz\z/ ) {
+    my $content = $self->gunzip( io($file)->binary->all );
+    confess "Cannot decompress $file" unless defined $content;
+    return $content;
+  }
+  if ( $file =~ /\.bz2\z/ ) {
+    my $content;
+    bunzip2 $file => \$content or confess "Cannot decompress $file: $Bunzip2Error";
+    return $content;
+  }
+  if ( $file =~ /\.xz\z/ ) {
+    open my $xz, '-|', 'xz', '-dc', '--', $file or confess "Cannot run xz for $file: $!";
+    binmode $xz;
+    local $/;
+    my $content = <$xz> // '';
+    close $xz or confess "Cannot decompress $file with xz (exit status $?)";
+    return $content;
+  }
+  return io($file)->binary->all;
+}
+
+sub _mirror_apt_packages {
+  my ( $self, $url, $repo_dir, $index, $force, $replacements ) = @_;
+  my $packages = $self->_parse_debian_package_file( $self->_read_package_index($index) );
+  $self->app->logger->notice("Downloading packages from " . basename($index) . "...");
+  for my $package (@$packages) {
+    my $file = _relative_path( $package->{Filename} );
+    my ($field) = grep { defined $package->{$_} } ( @hash_fields, 'MD5sum' );
+    confess "No checksum for $file in $index" unless $field;
+    my $algorithm = _hash_algorithm($field);
+    my $checksum = _valid_hash( $algorithm, $package->{$field} );
+    my $entry = { algorithm => $algorithm, checksum => $checksum, size => $package->{Size} };
+    $self->_fetch_apt_file(
+      "$url/$file", "$repo_dir/$file", entry => $entry, reuse => !$force,
+      replacements => $replacements,
+    );
+  }
+}
+
+sub _relative_path {
+  my ($path) = @_;
+  $path =~ s{\A\./}{} if defined $path;
+  confess 'Invalid APT repository path'
+    unless defined $path && length $path && $path !~ m{(?:\A|/)(?:\.{0,2})(?:/|\z)|[\x00-\x20\\?#]};
+  return $path;
+}
+
+sub _hash_algorithm {
+  my ($field) = @_;
+  return 'SHA1' if $field eq 'SHA1Sum';
+  return 'MD5Sum' if $field eq 'MD5sum';
+  return $field;
+}
+
+sub _valid_hash {
+  my ( $algorithm, $checksum ) = @_;
+  my $length = $hash_lengths{$algorithm};
+  confess "Invalid $algorithm checksum in APT metadata"
+    unless defined $checksum && $checksum =~ /\A[[:xdigit:]]{$length}\z/;
+  return lc $checksum;
+}
+
+sub _cleartext_release {
+  my ($armored) = @_;
+  confess 'Invalid APT InRelease cleartext signature format'
+    unless $armored =~ s/\A-----BEGIN PGP SIGNED MESSAGE-----\r?\n(?:[^\r\n]+\r?\n)*\r?\n//
+    && $armored =~ s/^-----BEGIN PGP SIGNATURE-----\r?\n.+?^-----END PGP SIGNATURE-----\r?\n?\z//ms;
+  $armored =~ s/^- //mg;
+  return $armored;
+}
+
+sub _normalize_cleartext {
+  my ($text) = @_;
+  $text =~ s/\r\n/\n/g;
+  $text =~ s/[ \t]+$//mg;
+  $text =~ s/\n*\z/\n/;
+  return $text;
 }
 
 sub _parse_debian_release_file {
   my ( $self, $content ) = @_;
-
-  my $ret     = {};
-  my $section = "main";
-  for my $line ( split /\n/, $content ) {
-    chomp $line;
-    next if ( $line =~ m/^\s*?$/ );
-
-    if ( $line !~ m/^\s/ ) {
-      my ( $key, $value ) = split /:/, $line;
-      $value =~ s/^\s*|\s*$//;
-      $section = $key;
-      if ($value) {
-        $ret->{$key} = $value;
-      }
-      else {
-        $ret->{$key} = [];
-      }
+  my ( %release, $section );
+  for my $line ( split /\r?\n/, $content ) {
+    if ( $line =~ /\A([^:\s]+):[ \t]*(.*)\z/ ) {
+      ( $section, my $value ) = ( $1, $2 );
+      $release{$section} = exists $hash_lengths{$section} ? [] : $value;
     }
-
-    if ( $line =~ m/^\s/ ) {
-      $line =~ s/^\s//;
-      my @values = split /\s+/, $line;
-      if ( $ret->{$section} && !ref $ret->{$section} ) {
-        $ret->{$section} = [ $ret->{$section} ];
-      }
-      push @{ $ret->{$section} },
-        {
-        checksum => $values[0],
-        size     => $values[1],
-        file     => $values[2],
-        };
+    elsif ( $line =~ /\A[ \t]+\S/ && defined $section && exists $hash_lengths{$section} ) {
+      my ( $checksum, $size, $file ) = split ' ', $line;
+      my $algorithm = _hash_algorithm($section);
+      confess "Invalid $section entry in APT Release" unless defined $file && $size =~ /\A[0-9]+\z/;
+      push @{ $release{$section} }, {
+        algorithm => $algorithm, checksum => _valid_hash( $algorithm, $checksum ),
+        size => $size, file => _relative_path($file),
+      };
     }
   }
-
-  return $ret;
+  return \%release;
 }
 
 sub _parse_debian_package_file {
   my ( $self, $content ) = @_;
-
-  my @ret;
-
-  my $section;
-  my $current_section;
-  for my $line ( split /\n/, $content ) {
-    chomp $line;
-
-    if ( $line =~ m/^$/ ) {
-      push @ret, $current_section;
-      $current_section = {};
-      next;
-    }
-
-    my ( $key, $value ) = ( $line =~ m/^([A-Z0-9a-z\-]+):(.*)$/ );
-
-    if ($key) {
-      $value =~ s/^\s//;
-      $section = $key;
-      $current_section->{$key} = $value;
-    }
-    else {
-      $value = $line;
-      $value =~ s/^\s//;
-
-      if ( $current_section->{$section} && !ref $current_section->{$section} ) {
-        $current_section->{$section} = [ $current_section->{$section} ];
-      }
-
-      push @{ $current_section->{$section} }, $value;
-    }
+  my @packages;
+  for my $paragraph ( split /(?:\r?\n){2,}/, $content ) {
+    my %fields = $paragraph =~ /^([A-Za-z0-9-]+):[ \t]*([^\r\n]*)/mg;
+    push @packages, \%fields if %fields;
   }
-
-  # push last package
-  push @ret, $current_section;
-
-  return \@ret;
+  return \@packages;
 }
 
 sub _parse_sha256sum_file {
   my ( $self, $file ) = @_;
+  open my $fh, '<', $file or confess "Cannot open $file: $!";
   my @files;
-  open my $fh, "<", $file or die $!;
   while ( my $line = <$fh> ) {
-    my ( $sum, $file_name ) = split( /\s+/, $line );
-    $file_name =~ s/^\.\///;
-    push @files, { sha256 => $sum, file => $file_name };
+    my ( $sum, $name ) = split ' ', $line, 2;
+    next unless defined $sum;
+    confess "Invalid SHA256SUMS entry in $file" unless defined $name;
+    $name =~ s/\r?\n\z//;
+    $name =~ s/\A\*//;
+    push @files, {
+      file => _relative_path($name), algorithm => 'SHA256', checksum => _valid_hash( 'SHA256', $sum ),
+    };
   }
-  close $fh;
-
   return \@files;
 }
 
