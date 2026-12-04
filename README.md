@@ -4,6 +4,22 @@ repositorio is a tool to mirror and administrate linux repositories and to tag t
 
 This is the master branch of the development repository. In this branch you'll find all the new stuff that is work-in-progress.
 
+### Development with Perl 5.44.0
+
+With Nix and [devenv](https://devenv.sh/getting-started/) installed, run
+`devenv shell` from the project directory. The shell provides Perl 5.44.0,
+the project's CPAN dependencies, and Dist::Zilla. The first run may take a
+while because Nix builds Perl and its modules from source.
+
+```sh
+perl -v
+prove -l t
+dzil build
+```
+
+From outside the shell, run `devenv test` to check the Perl version and run
+the test suite.
+
 ### Need help?
 
 If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.
@@ -12,7 +28,12 @@ If you need help, feel free to join us on irc.freenode.net on channel #rex (this
 
 Right now *yum*, *apt* and *yast (opensuse)* repositories are supported. It is also possible to query errata for packages if an errata database is present. See *errata* chapter for more information.
 
-Currently we're working on *docker* support, so that it is possible to build a private docker registry with repositorio. See *docker* chapter for more information.
+Repositorio also serves Docker and OCI container images through the Distribution API V2.
+
+Use `type = OpenSuSE` to mirror openSUSE Leap and Tumbleweed repositories.
+Both `Yum` and `OpenSuSE` mirror RPM-MD metadata and preserve any upstream
+metadata signatures and keys. Install `zstd` on the mirror host to download
+packages from repositories with Zstandard-compressed primary metadata.
 
 YaST (OpenSuSE) repository support is only for mirroring. If you want to create custom repositories for your SuSE systems, repositorio will create yum repositories. You can add those repositories with the following command:
 
@@ -66,7 +87,14 @@ To mirror every configured directory, you can use the **all** keyword.
 repositorio --mirror --repo=all
 ```
 
-To reload the metadata of a repository there is the *--update-metadata* option.
+APT mirrors verify indexes and packages against the strongest available
+checksum. Install `xz` on the mirror host to download packages from suites
+that publish their package index only as `Packages.xz`, such as Debian 13
+security updates.
+
+APT and RPM-MD mirrors refresh their release metadata on every run.
+Use *--update-metadata* to also re-download index files that already match
+the current release.
 
 ```
 repositorio --mirror --repo=rex-centos-6-x86-64 --update-metadata
@@ -171,63 +199,39 @@ If you don't want to install a webserver, you can also use the build-in webserve
 repositorio --repo=repo-name --server prefork
 ```
 
-### Docker
+### Docker and OCI registry
 
-If you also want to manage your private docker registry with repositorio you can do this as well. Currently this feature is in an early development stage. We welcome any feedback and patches.
-
-Current development stage:
-
-* upload images (docker push) - done
-* download images (docker pull) - done
-* authentication (docker login) - done
-* user management - open
-* permissions to repositories - open
-* search for images (docker search) - done
-
-#### Configuration
-
-To create a docker repository you need the following snippet inside your repositorio.conf file.
+Add a repository of type `Docker` to `repositorio.conf`.
 
 ```
 <Repository docker>
   local = docker-images
-  type  = Docker
+  type = Docker
 </Repository>
 ```
 
-And then you can initialize this repository as usual with:
+Initialize the repository and start a local registry.
 
-```
+```sh
 repositorio --repo=docker --init
+repositorio --repo=docker --server daemon -- --listen http://127.0.0.1:5000
 ```
 
-This will create a new folder *docker-images* inside your *RepositoryRoot*/head directory.
+Tag an image already available locally and push it.
 
-For the docker images it is not possible to use apache (or another webserver) to serve the content, so you need to start a small server that is included with repositorio.
-
-```
-repositorio --repo=docker --server prefork
-```
-
-This will start a preforking webserver. The server part is done with Mojolicious. Mojolicious is an easy to use Perl Webframework.
-
-Now you can use *repositorio* as a docker registry.
-
-First you need to create a user:
-
-```
-docker login -e some@mail.tld -p 'some-save-password' -u 'some-user' http://localhost:3000/v1/
+```sh
+docker tag my-image:latest localhost:5000/example/my-image:latest
+docker push localhost:5000/example/my-image:latest
+docker pull localhost:5000/example/my-image:latest
 ```
 
-The user is enabled immediately.
-Then you can push and pull images.
+For a private registry, set both `auth_user` and `auth_password_file` in
+the repository configuration. The password file contains one line and should
+be readable only by the registry service account. Without these settings the
+registry permits anonymous access. For remote access, serve the registry over
+HTTPS, for example through a TLS reverse proxy. Use `docker login HOST:PORT`
+to authenticate against a private registry.
 
-```
-docker pull ubuntu
-docker tag localhost:3000/ubuntu
-docker push localhost:3000/ubuntu
-```
-
-
-
-
+The registry stores content in the `oci/` subdirectory of its repository path.
+To migrate images from a v1 registry, repush images from a Docker or OCI client
+that already has them locally.

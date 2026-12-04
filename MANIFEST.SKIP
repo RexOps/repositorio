@@ -4,6 +4,10 @@
 README.pod
 \..*sw.*
 .git
+^\.devenv/
+^\.direnv/
+^devenv\.(?:nix|yaml|lock)$
+^devenv\.local\.(?:nix|yaml)$
 blib
 pm_toblib
 ^Makefile$

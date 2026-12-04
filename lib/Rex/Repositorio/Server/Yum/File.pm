@@ -84,7 +84,7 @@ sub serve {
         "Making ETag request to upstream ($orig_url): ETag: $etag.");
       my $tx = $self->ua->head( $orig_url,
         { Accept => '*/*', 'If-None-Match' => $etag } );
-      if ( $tx->success ) {
+      if ( !$tx->error ) {
         my $upstream = $tx->res->headers->header('ETag');
         $upstream =~ s/"//g;
         if ( $upstream ne $etag ) {
