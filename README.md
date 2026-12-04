@@ -4,6 +4,22 @@ repositorio is a tool to mirror and administrate linux repositories and to tag t
 
 This is the master branch of the development repository. In this branch you'll find all the new stuff that is work-in-progress.
 
+### Development with Perl 5.44.0
+
+With Nix and [devenv](https://devenv.sh/getting-started/) installed, run
+`devenv shell` from the project directory. The shell provides Perl 5.44.0,
+the project's CPAN dependencies, and Dist::Zilla. The first run may take a
+while because Nix builds Perl and its modules from source.
+
+```sh
+perl -v
+prove -l t
+dzil build
+```
+
+From outside the shell, run `devenv test` to check the Perl version and run
+the test suite.
+
 ### Need help?
 
 If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.

@@ -352,7 +352,7 @@ sub _auth_upstream {
 
     );
 
-    if ( $tx->success ) {
+    if ( !$tx->error ) {
       my $docker_token = $tx->res->headers->header('X-Docker-Token') || "";
       if ( !$docker_token ) {
         $self->app->log->error(
