@@ -58,7 +58,7 @@ let
     ]);
 in
 {
-  packages = [ perlWithPackages pkgs.git pkgs.xz ];
+  packages = [ perlWithPackages pkgs.git pkgs.xz pkgs.zstd ];
 
   # MakeMaker calls the underlying Perl directly via $^X.
   env.PERL5LIB = "${perlWithPackages}/${perl.libPrefix}";

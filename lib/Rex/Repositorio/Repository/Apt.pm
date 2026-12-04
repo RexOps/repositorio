@@ -9,8 +9,6 @@ package Rex::Repositorio::Repository::Apt;
 
 use Moose;
 use Carp;
-use Digest::MD5;
-use Digest::SHA;
 use Fcntl qw(LOCK_EX);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
@@ -36,7 +34,7 @@ sub mirror {
   my $base_url = $self->repo->{url};
   return unless $base_url;
   $base_url =~ s{/$}{};
-  my $dist = _relative_path( $self->repo->{dist} );
+  my $dist = $self->_mirror_relative_path( $self->repo->{dist} );
   my @archs = split /\s*,\s*/, $self->repo->{arch};
   my @components = split /\s*,\s*/, ( $self->repo->{components} // $self->repo->{component} );
   confess 'Configure at least one APT architecture and component' unless @archs && @components;
@@ -79,7 +77,7 @@ sub mirror {
   my @index_archs = @archs;
   push @index_archs, 'all' unless grep { $_ eq 'all' } @archs;
   my $arch_pattern = join '|', map { quotemeta $_ } @index_archs;
-  my $component_pattern = join '|', map { quotemeta _relative_path($_) } @components;
+  my $component_pattern = join '|', map { quotemeta $self->_mirror_relative_path($_) } @components;
   my $selected = qr{\A(?:Contents-(?:udeb-)?(?:$arch_pattern)(?:\.|\z)|
     (?:$component_pattern)/(?:i18n/|dep11/(?:Components-(?:$arch_pattern)\.|icons-)|
       cnf/Commands-(?:$arch_pattern)(?:\.|\z)|Contents-(?:udeb-)?(?:$arch_pattern)(?:\.|\z)|
@@ -112,8 +110,8 @@ sub mirror {
     ) : undef;
     my $destination = "$staging/$file";
     my $reused = !$option{update_metadata} && (
-      ( defined $hash_path && _reuse_apt_file( "$suite_dir/$hash_path", $destination, $entry ) )
-      || _reuse_apt_file( "$suite_dir/$file", $destination, $entry )
+      ( defined $hash_path && $self->_reuse_mirror_file( "$suite_dir/$hash_path", $destination, $entry ) )
+      || $self->_reuse_mirror_file( "$suite_dir/$file", $destination, $entry )
     );
     $staged{$file} = $reused
       || ( defined $hash_path && $self->_fetch_apt_file(
@@ -156,20 +154,20 @@ sub mirror {
 
   # Publish the verified payload and immutable indexes before the new Release.
   for my $file ( sort keys %replacements ) {
-    _publish_apt_file( "$replacements{$file}", $file );
+    $self->_publish_mirror_file( "$replacements{$file}", $file );
   }
   for my $file ( sort keys %hashed ) {
     my $hash_file = "$suite_dir/$hashed{$file}";
-    next if -f $hash_file && _apt_file_matches( $hash_file, $entries{$file} );
+    next if -f $hash_file && $self->_mirror_file_matches( $hash_file, $entries{$file} );
     my $stage_hash = "$staging/$hashed{$file}";
     make_path( dirname($stage_hash) );
     link "$staging/$file", $stage_hash or confess "Cannot link $stage_hash: $!";
-    _publish_apt_file( $stage_hash, $hash_file );
+    $self->_publish_mirror_file( $stage_hash, $hash_file );
   }
   for my $file ( ( sort keys %staged ), qw(Release.gpg Release InRelease) ) {
     my $destination = "$suite_dir/$file";
     if ( $staged{$file} || $release_files{$file} ) {
-      _publish_apt_file( "$staging/$file", $destination );
+      $self->_publish_mirror_file( "$staging/$file", $destination );
     }
     elsif ( -e $destination || -l $destination ) {
       unlink $destination or confess "Cannot remove stale $destination: $!";
@@ -179,55 +177,7 @@ sub mirror {
 
 sub _fetch_apt_file {
   my ( $self, $url, $destination, %option ) = @_;
-  my $entry = $option{entry};
-  my $replacements = $option{replacements};
-  if ( $replacements && exists $replacements->{$destination} ) {
-    confess "Conflicting APT checksums for $url"
-      unless _apt_file_matches( "$replacements->{$destination}", $entry );
-    return 1;
-  }
-  return 1 if $option{reuse} && _apt_file_matches( $destination, $entry );
-
-  my $directory = dirname($destination);
-  make_path($directory);
-  my $temp = File::Temp->new( TEMPLATE => '.download-XXXXXX', DIR => $directory );
-  close $temp or confess "Cannot close $temp: $!";
-  $self->_download_binary_file(
-    url => $url, dest => "$temp", force => 1, missing_ok => ( $option{missing_ok} // 0 ),
-  );
-  unless ( -f "$temp" ) {
-    return 0 if $option{missing_ok};
-    confess "Required APT file was not downloaded: $url";
-  }
-  confess "APT checksum or size mismatch for $url" if $entry && !_apt_file_matches( "$temp", $entry );
-  if ( $replacements && -f $destination ) {
-    $replacements->{$destination} = $temp;
-    return 1;
-  }
-  _publish_apt_file( "$temp", $destination );
-  return 1;
-}
-
-sub _reuse_apt_file {
-  my ( $source, $destination, $entry ) = @_;
-  return 0 unless !-l $source && _apt_file_matches( $source, $entry );
-  make_path( dirname($destination) );
-  return link $source, $destination;
-}
-
-sub _publish_apt_file {
-  my ( $source, $destination ) = @_;
-  make_path( dirname($destination) );
-  rename $source, $destination or confess "Cannot publish $destination: $!";
-}
-
-sub _apt_file_matches {
-  my ( $file, $entry ) = @_;
-  return 0 unless -f $file && ( !defined $entry->{size} || -s $file == $entry->{size} );
-  my $algorithm = $entry->{algorithm};
-  my $digest = $algorithm eq 'MD5Sum' ? Digest::MD5->new : Digest::SHA->new( substr( $algorithm, 3 ) );
-  open my $fh, '<:raw', $file or confess "Cannot read $file: $!";
-  return $digest->addfile($fh)->hexdigest eq $entry->{checksum};
+  return $self->_fetch_mirror_file( $url, $destination, %option, format => 'APT' );
 }
 
 sub _package_index {
@@ -264,7 +214,7 @@ sub _mirror_apt_packages {
   my $packages = $self->_parse_debian_package_file( $self->_read_package_index($index) );
   $self->app->logger->notice("Downloading packages from " . basename($index) . "...");
   for my $package (@$packages) {
-    my $file = _relative_path( $package->{Filename} );
+    my $file = $self->_mirror_relative_path( $package->{Filename} );
     my ($field) = grep { defined $package->{$_} } ( @hash_fields, 'MD5sum' );
     confess "No checksum for $file in $index" unless $field;
     my $algorithm = _hash_algorithm($field);
@@ -275,14 +225,6 @@ sub _mirror_apt_packages {
       replacements => $replacements,
     );
   }
-}
-
-sub _relative_path {
-  my ($path) = @_;
-  $path =~ s{\A\./}{} if defined $path;
-  confess 'Invalid APT repository path'
-    unless defined $path && length $path && $path !~ m{(?:\A|/)(?:\.{0,2})(?:/|\z)|[\x00-\x20\\?#]};
-  return $path;
 }
 
 sub _hash_algorithm {
@@ -331,7 +273,7 @@ sub _parse_debian_release_file {
       confess "Invalid $section entry in APT Release" unless defined $file && $size =~ /\A[0-9]+\z/;
       push @{ $release{$section} }, {
         algorithm => $algorithm, checksum => _valid_hash( $algorithm, $checksum ),
-        size => $size, file => _relative_path($file),
+        size => $size, file => $self->_mirror_relative_path($file),
       };
     }
   }
@@ -359,7 +301,7 @@ sub _parse_sha256sum_file {
     $name =~ s/\r?\n\z//;
     $name =~ s/\A\*//;
     push @files, {
-      file => _relative_path($name), algorithm => 'SHA256', checksum => _valid_hash( 'SHA256', $sum ),
+      file => $self->_mirror_relative_path($name), algorithm => 'SHA256', checksum => _valid_hash( 'SHA256', $sum ),
     };
   }
   return \@files;

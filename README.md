@@ -30,6 +30,11 @@ Right now *yum*, *apt* and *yast (opensuse)* repositories are supported. It is a
 
 Currently we're working on *docker* support, so that it is possible to build a private docker registry with repositorio. See *docker* chapter for more information.
 
+Use `type = OpenSuSE` to mirror openSUSE Leap and Tumbleweed repositories.
+Both `Yum` and `OpenSuSE` mirror RPM-MD metadata and preserve any upstream
+metadata signatures and keys. Install `zstd` on the mirror host to download
+packages from repositories with Zstandard-compressed primary metadata.
+
 YaST (OpenSuSE) repository support is only for mirroring. If you want to create custom repositories for your SuSE systems, repositorio will create yum repositories. You can add those repositories with the following command:
 
 ```
@@ -85,9 +90,11 @@ repositorio --mirror --repo=all
 APT mirrors verify indexes and packages against the strongest available
 checksum. Install `xz` on the mirror host to download packages from suites
 that publish their package index only as `Packages.xz`, such as Debian 13
-security updates. APT mirrors refresh their release metadata on every run.
+security updates.
 
-To reload the metadata of a repository there is the *--update-metadata* option.
+APT and RPM-MD mirrors refresh their release metadata on every run.
+Use *--update-metadata* to also re-download index files that already match
+the current release.
 
 ```
 repositorio --mirror --repo=rex-centos-6-x86-64 --update-metadata

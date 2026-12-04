@@ -19,6 +19,7 @@ use IO::All;
 use File::Path 'make_path';
 use File::Basename qw'dirname';
 use File::Spec;
+use File::Temp;
 use File::Copy;
 use Digest::SHA;
 use Digest::MD5;
@@ -300,6 +301,72 @@ sub _download_binary_file {
   }
   $option{cb}->( $option{dest} )
     if ( exists $option{cb} && ref $option{cb} eq "CODE" );
+}
+
+sub _mirror_relative_path {
+  my ( $self, $path ) = @_;
+  $path =~ s{\A\./}{} if defined $path;
+  confess 'Invalid mirror repository path'
+    unless defined $path && length $path && $path !~ m{(?:\A|/)(?:\.{0,2})(?:/|\z)|[\x00-\x20\\?#]};
+  return $path;
+}
+
+sub _fetch_mirror_file {
+  my ( $self, $url, $destination, %option ) = @_;
+  my $entry = $option{entry};
+  my $format = $option{format} // 'Repository';
+  my $replacements = $option{replacements};
+  if ( $replacements && exists $replacements->{$destination} ) {
+    confess "Conflicting $format checksums for $url"
+      unless $self->_mirror_file_matches( "$replacements->{$destination}", $entry );
+    return 1;
+  }
+  return 1 if $option{reuse} && $self->_mirror_file_matches( $destination, $entry );
+
+  my $directory = dirname($destination);
+  make_path($directory);
+  my $temp = File::Temp->new( TEMPLATE => '.download-XXXXXX', DIR => $directory );
+  close $temp or confess "Cannot close $temp: $!";
+  $self->_download_binary_file(
+    url => $url, dest => "$temp", force => 1, missing_ok => ( $option{missing_ok} // 0 ),
+  );
+  unless ( -f "$temp" ) {
+    return 0 if $option{missing_ok};
+    confess "Required $format file was not downloaded: $url";
+  }
+  confess "$format checksum or size mismatch for $url" if $entry && !$self->_mirror_file_matches( "$temp", $entry );
+  if ( $replacements && -f $destination ) {
+    $replacements->{$destination} = $temp;
+    return 1;
+  }
+  $self->_publish_mirror_file( "$temp", $destination );
+  return 1;
+}
+
+sub _reuse_mirror_file {
+  my ( $self, $source, $destination, $entry ) = @_;
+  return 0 unless !-l $source && $self->_mirror_file_matches( $source, $entry );
+  make_path( dirname($destination) );
+  return link $source, $destination;
+}
+
+sub _publish_mirror_file {
+  my ( $self, $source, $destination ) = @_;
+  make_path( dirname($destination) );
+  rename $source, $destination or confess "Cannot publish $destination: $!";
+}
+
+sub _mirror_file_matches {
+  my ( $self, $file, $entry ) = @_;
+  return 0 unless -f $file && ( !defined $entry->{size} || -s $file == $entry->{size} );
+  return 1 unless defined $entry->{algorithm};
+  my $algorithm = lc $entry->{algorithm};
+  $algorithm = 'sha1' if $algorithm eq 'sha';
+  my $digest = $algorithm =~ /\Amd5(?:sum)?\z/
+    ? Digest::MD5->new : Digest::SHA->new($algorithm);
+  confess "Unsupported checksum algorithm $algorithm for $file" unless $digest;
+  open my $fh, '<:raw', $file or confess "Cannot read $file: $!";
+  return $digest->addfile($fh)->hexdigest eq lc $entry->{checksum};
 }
 
 sub add_file_to_repo {
