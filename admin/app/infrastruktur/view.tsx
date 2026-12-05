@@ -1,0 +1,223 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowRight, Folder, Network, Server, ShieldCheck, Upload, Workflow } from "lucide-react";
+import { RescanForm, UploadForm } from "./forms";
+import {
+  type ImportDetails, type InfraNode, type Infrastructure, type Severity, hierarchy, scanSummary, severityLabels, severities,
+} from "./model";
+import { PackageWorkspace } from "./packages";
+import { TreeWorkspace } from "./tree";
+import {
+  button, CveBadges, field, infraPath, Labeled, panel, primary, ScanBadge, ScanCoverage, type Selection, stamp, textLink,
+} from "./ui";
+
+type Hierarchy = ReturnType<typeof hierarchy>;
+type Scans = Map<string, Infrastructure["latest"][number]>;
+
+function Overview({ data, tree, scans, environment, editable }: {
+  data: Infrastructure; tree: Hierarchy; scans: Scans; environment?: string; editable: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [group, setGroup] = useState("");
+  const [selectedEnvironment, setEnvironment] = useState(environment ?? "");
+  const [severity, setSeverity] = useState<Severity | "">("");
+  const [scanStatus, setScanStatus] = useState("");
+  const groups = tree.children.get(null) ?? [];
+  const systems = data.nodes.filter(node => node.kind === "system");
+  const environments = [...new Set(systems.flatMap(node => node.environment ? [node.environment] : []))].sort();
+  const q = query.trim().toLocaleLowerCase();
+  const inventory = systems.flatMap(system => {
+    if ((group && group !== system.parentId) || (selectedEnvironment && selectedEnvironment !== system.environment)) return [];
+    const services = tree.children.get(system.id) ?? [];
+    const owner = tree.byId.get(system.parentId ?? "")?.name ?? "";
+    const summary = scanSummary([system, ...services], scans);
+    if (q && ![system.name, owner, ...services.map(item => item.name), ...summary.cves.map(item => item.id)].some(value => value.toLocaleLowerCase().includes(q))) return [];
+    if (severity && !summary.cves.some(cve => cve.severity === severity)) return [];
+    const status = summary.scanned === summary.total ? "complete" : summary.scanned ? "partial" : "missing";
+    if (scanStatus && status !== scanStatus) return [];
+    return [{ system, services, owner, summary }];
+  });
+  const targets = inventory.flatMap(({ system, services }) => [system, ...services]);
+  const summary = scanSummary(targets, scans);
+  const filtered = Boolean(q || group || selectedEnvironment || severity || scanStatus);
+  const counts = [
+    { label: "Gruppen", number: filtered ? new Set(inventory.map(row => row.system.parentId)).size : groups.length, icon: Folder },
+    { label: "Systeme", number: inventory.length, icon: Server },
+    { label: "Dienste", number: summary.services, icon: Workflow },
+    { label: "Dienste gescannt", number: `${summary.scannedServices} von ${summary.services}`, icon: ShieldCheck },
+  ];
+  return <section className="grid gap-5">
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {counts.map(({ label, number, icon: Icon }) => <article key={label} className={`${panel} flex items-center justify-between gap-2 p-4`}>
+        <div><p className="text-sm text-muted">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{number}</p></div>
+        <span className="rounded-md bg-mint p-2 text-brand-strong"><Icon size={20} aria-hidden="true" /></span>
+      </article>)}
+    </div>
+    <div className={`${panel} flex flex-wrap items-center gap-3 p-4`}>
+      <h2 className="text-sm font-semibold">Eindeutige CVEs</h2>
+      <CveBadges cves={summary.cves} scanned={summary.scanned} showZero={summary.scanned > 0} />
+      <span className="ml-auto text-xs text-muted">Letzter Scan {stamp(summary.lastScan)}</span>
+    </div>
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_250px]">
+      <section className={`${panel} min-w-0`}>
+        <div className="border-b border-line p-4">
+          <h2 className="mb-3 font-semibold">Systeminventar</h2>
+          <div className="flex flex-wrap items-end gap-2">
+            <Labeled name="Suche"><input className={field} type="search" placeholder="System, Dienst oder CVE" value={query} onChange={event => setQuery(event.target.value)} /></Labeled>
+            <Labeled name="Gruppe"><select className={field} value={group} onChange={event => setGroup(event.target.value)}>
+              <option value="">Alle Gruppen</option>{groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+            </select></Labeled>
+            <Labeled name="Umgebung"><select className={field} value={selectedEnvironment} onChange={event => setEnvironment(event.target.value)}>
+              <option value="">Alle Umgebungen</option>{environments.map(value => <option key={value} value={value}>{value}</option>)}
+            </select></Labeled>
+            <Labeled name="Schweregrad"><select className={field} value={severity} onChange={event => setSeverity(event.target.value as Severity | "")}>
+              <option value="">Alle</option>{severities.map(level => <option key={level} value={level}>{severityLabels[level]}</option>)}
+            </select></Labeled>
+            <Labeled name="Scanstatus"><select className={field} value={scanStatus} onChange={event => setScanStatus(event.target.value)}>
+              <option value="">Alle</option><option value="complete">Vollständig</option><option value="partial">Teilweise</option><option value="missing">Nicht gescannt</option>
+            </select></Labeled>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-left text-sm">
+            <thead className="bg-canvas text-muted"><tr>
+              <th className="px-4 py-3 font-medium">System</th><th className="px-3 py-3 font-medium">Gruppe</th>
+              <th className="px-3 py-3 font-medium">Dienste</th><th className="px-3 py-3 font-medium">CVEs / Scanstatus</th>
+            </tr></thead>
+            <tbody className="divide-y divide-line">
+              {inventory.map(({ system, services, owner, summary }) => <tr key={system.id}>
+                <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "tree", nodeId: system.id })}
+                  className={`${textLink} break-all font-mono`}>{system.name}</Link>
+                  <p className="mt-1 text-xs text-muted">{system.environment}</p></td>
+                <td className="px-3 py-3 align-top">{owner}</td>
+                <td className="px-3 py-3 align-top"><ul className="space-y-1">
+                  {services.map(service => <li key={service.id}><Link href={infraPath({ tab: "tree", nodeId: service.id, view: "packages" })}
+                    className={`${textLink} break-all font-mono text-xs`}>{service.name}</Link></li>)}
+                </ul>{!services.length && "—"}</td>
+                <td className="space-y-2 px-3 py-3 align-top"><CveBadges cves={summary.cves} scanned={summary.scanned} />
+                  <ScanCoverage scanned={summary.scanned} total={summary.total} /></td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+        {!inventory.length && <div className="p-5 text-sm text-muted">
+          {systems.length ? "Keine Systeme entsprechen diesen Filtern." : "Es sind noch keine Systeme erfasst."}
+          {!systems.length && editable && <Link className={`${textLink} ml-2`} href={infraPath({ tab: "tree", view: "manage" })}>Gruppen und Systeme anlegen</Link>}
+        </div>}
+      </section>
+      <aside className={`${panel} grid gap-3 p-4`}>
+        <h2 className="font-semibold">Zuletzt importiert</h2>
+        {!data.imports.length && <p className="text-sm text-muted">Es gibt noch keine SBOM-Importe.</p>}
+        {data.imports.slice(0, 3).map(scan => <div key={scan.id} className="grid gap-1 border-b border-line pb-3 last:border-0">
+          <Link className={`${textLink} break-all font-mono text-xs`} href={infraPath({ tab: "import", importId: scan.id })}>{scan.filename}</Link>
+          <div className="flex flex-wrap items-center gap-2"><ScanBadge scan={scan} /><span className="text-xs text-muted">{stamp(scan.createdAt)}</span></div>
+        </div>)}
+        <Link href={infraPath({ tab: "import" })} className={`${textLink} flex items-center gap-1 text-sm`}>Zum SBOM-Import <ArrowRight size={14} aria-hidden="true" /></Link>
+      </aside>
+    </div>
+  </section>;
+}
+
+function Imports({ data, active, tree, details, editable }: {
+  data: Infrastructure; active?: InfraNode; tree: Hierarchy; details?: ImportDetails; editable: boolean;
+}) {
+  return <section className="grid gap-5">
+    {editable && <UploadForm key={active?.id ?? "upload"} nodes={data.nodes} defaultTarget={active?.id} />}
+    {details && <section className="grid gap-3">
+      <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}>
+        <div>
+          <h2 className="break-all font-mono font-semibold">{details.filename}</h2>
+          <p className="text-sm text-muted">{details.format} · {details.packageCount} Pakete · {details.fileCount} Dateipfade {details.artifact && `· ${details.artifact}`}</p>
+          <p className="break-all font-mono text-xs text-muted" title="SHA-256 der importierten Datei">SHA-256 {details.digest}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <ScanBadge scan={details} />{editable && details.state !== "scanning" && <RescanForm id={details.id} />}
+        </div>
+      </div>
+      <PackageWorkspace key={details.id} details={details} />
+    </section>}
+    <section className={panel}>
+      <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <h2 className="font-semibold">Importverlauf</h2>
+        <span className="text-sm text-muted">Letzte {data.imports.length} Importe</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[560px] text-left text-sm">
+          <thead className="bg-canvas text-muted"><tr>
+            <th className="px-4 py-3 font-medium">Datei / Format</th><th className="px-3 py-3 font-medium">Zuordnung</th>
+            <th className="px-3 py-3 font-medium">Importiert</th><th className="px-3 py-3 font-medium">Scanstatus</th>
+            <th className="px-3 py-3 font-medium">Aktion</th>
+          </tr></thead>
+          <tbody className="divide-y divide-line">{data.imports.map(report => {
+            const node = tree.byId.get(report.nodeId);
+            return <tr key={report.id} className={details?.id === report.id ? "bg-mint" : ""}>
+              <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "import", importId: report.id })}
+                className={`${textLink} break-all font-mono`}>{report.filename}</Link><p className="mt-1 text-xs text-muted">{report.format}</p></td>
+              <td className="px-3 py-3 align-top">{node ? <Link className={textLink} href={infraPath({ tab: "tree", nodeId: node.id })}>{node.name}</Link> : "—"}</td>
+              <td className="px-3 py-3 align-top">{stamp(report.createdAt)}</td>
+              <td className="px-3 py-3 align-top"><ScanBadge scan={report} />{report.message && <p className="mt-1 max-w-xs text-xs text-muted">{report.message}</p>}</td>
+              <td className="px-3 py-3 align-top">
+                {editable && (report.state === "failed" || report.state === "interrupted") ? <RescanForm id={report.id} label="Erneut versuchen" /> :
+                  <Link href={infraPath({ tab: "import", importId: report.id })} className={textLink}>Details</Link>}
+              </td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+      {!data.imports.length && <p className="p-5 text-sm text-muted">Es wurden noch keine Dateien importiert.</p>}
+    </section>
+  </section>;
+}
+
+export function InfrastructureView({ data, selection, details, detailsError, editable }: {
+  data: Infrastructure; selection: Selection; details?: ImportDetails; detailsError?: string; editable: boolean;
+}) {
+  const router = useRouter();
+  const tree = useMemo(() => hierarchy(data.nodes), [data.nodes]);
+  const scans = useMemo(() => new Map(data.latest.map(scan => [scan.nodeId, scan])), [data.latest]);
+  const active = selection.nodeId ? tree.byId.get(selection.nodeId) : undefined;
+  const scanning = details?.state === "scanning" || data.latest.some(scan => scan.state === "scanning")
+    || data.imports.some(scan => scan.state === "scanning");
+  useEffect(() => {
+    if (!editable || !scanning) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") router.refresh();
+    }, 3500);
+    return () => window.clearInterval(interval);
+  }, [router, editable, scanning]);
+  const packages = selection.tab === "tree" && selection.view === "packages" && active && active.kind !== "group";
+  const activeSummary = active ? scanSummary([active, ...tree.descend(active.id)], scans) : undefined;
+  return <div className="grid gap-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h1 className="text-3xl font-semibold tracking-tight">{packages ? active.name : selection.tab === "import" ? "SBOM-Import" : selection.tab === "tree" ? "Service Tree" : "Infrastruktur"}</h1>
+        {packages && activeSummary && <div className="mt-2"><CveBadges cves={activeSummary.cves} scanned={activeSummary.scanned} /></div>}
+      </div>
+      {selection.tab === "overview" && <div className="flex flex-wrap gap-2">
+        <Link className={button} href={infraPath({ tab: "tree" })}><Network size={16} aria-hidden="true" />Service Tree öffnen</Link>
+        {editable && <Link className={primary} href={infraPath({ tab: "import" })}><Upload size={16} aria-hidden="true" />SBOM hochladen</Link>}
+      </div>}
+    </div>
+    <nav aria-label="Infrastrukturbereich" className="flex flex-wrap gap-5 border-b border-line">
+      {([["overview", "Übersicht"], ["tree", "Service Tree"], ["import", "SBOM-Import"]] as const).map(([key, title]) =>
+        <Link key={key} href={infraPath({ tab: key })} aria-current={selection.tab === key ? "page" : undefined}
+          className={`border-b-2 px-1 pb-2 text-sm font-medium ${selection.tab === key ? "border-brand text-brand-strong" : "border-transparent text-muted hover:text-ink"}`}>{title}</Link>)}
+    </nav>
+    {detailsError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900">{detailsError}</p>}
+    {selection.tab === "overview" ? <Overview data={data} tree={tree} scans={scans} environment={selection.environment} editable={editable} /> :
+      selection.tab === "import" ? <Imports data={data} tree={tree} active={active} details={details} editable={editable} /> :
+        packages ? <>
+          <nav aria-label="Aktuelle Ebene" className="flex flex-wrap items-center gap-2 text-sm">
+            <Link className={textLink} href={infraPath({ tab: "tree" })}>Gruppen</Link>
+            {tree.ancestry(active).map(node => <span key={node.id} className="flex gap-2"><span className="text-muted">/</span>
+              <Link className={textLink} href={infraPath({ tab: "tree", nodeId: node.id })}>{node.name}</Link></span>)}
+          </nav>
+          {details ? <PackageWorkspace key={details.id} details={details} /> : <section className={`${panel} p-4`}>
+            <p className="mb-3 text-sm text-muted">{detailsError ? "Komponenten sind gerade nicht verfügbar." : "Für dieses Ziel wurde noch kein SBOM importiert."}</p>
+            {editable && <Link className={primary} href={infraPath({ tab: "import", nodeId: active.id })}>SBOM hochladen</Link>}
+          </section>}
+        </> : <TreeWorkspace key={`${selection.view}:${active?.id ?? ""}`} data={data} selection={selection} active={active} tree={tree} scans={scans} editable={editable} />}
+  </div>;
+}

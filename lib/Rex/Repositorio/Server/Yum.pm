@@ -53,6 +53,14 @@ sub startup {
       $admin->delete('/registry/tag')->to('manage#delete_registry_tag');
       $admin->get('/security')->to('manage#security');
       $admin->put('/security/source')->to('manage#update_security_source');
+      $admin->get('/infrastructure')->to('infrastructure#overview');
+      $admin->post('/infrastructure/nodes')->to('infrastructure#save_node');
+      $admin->put('/infrastructure/nodes/:id')->to('infrastructure#save_node');
+      $admin->post('/infrastructure/links')->to('infrastructure#save_link');
+      $admin->delete('/infrastructure/links/:id')->to('infrastructure#delete_link');
+      $admin->post('/infrastructure/imports')->to('infrastructure#upload');
+      $admin->get('/infrastructure/imports/:id')->to('infrastructure#import_details');
+      $admin->post('/infrastructure/imports/:id/rescan')->to('infrastructure#rescan');
     }
   }
   $r->get('/')->to('file#index');

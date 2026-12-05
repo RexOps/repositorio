@@ -5,6 +5,7 @@ use warnings;
 use Digest::SHA 'sha256_hex';
 use Encode 'encode_utf8';
 use JSON::XS ();
+use Rex::Repositorio::Infrastructure;
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Try::Tiny;
 
@@ -85,8 +86,14 @@ sub initialize {
         ON repositorio_operations (repository, id DESC)
     });
     $dbh->do(q{ALTER TABLE repositorio_operations ADD COLUMN IF NOT EXISTS progress jsonb});
+    Rex::Repositorio::Infrastructure->initialize($dbh);
     return 1;
   });
+}
+
+sub infrastructure {
+  my ($self) = @_;
+  return Rex::Repositorio::Infrastructure->new($self->{dbh});
 }
 
 sub repositories {

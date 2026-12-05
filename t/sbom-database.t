@@ -1,0 +1,115 @@
+use strict;
+use warnings;
+use utf8;
+
+use File::Spec;
+use File::Temp 'tempdir';
+use JSON::XS qw(encode_json);
+use Mojo::IOLoop;
+use Test::Mojo;
+use Test::More;
+use Time::HiRes 'sleep';
+use Rex::Repositorio::Database;
+
+plan skip_all => 'Set REPOSITORIO_TEST_DB_DSN to run PostgreSQL integration tests'
+  unless length($ENV{REPOSITORIO_TEST_DB_DSN} // '');
+
+local $ENV{REPOSITORIO_DB_DSN} = $ENV{REPOSITORIO_TEST_DB_DSN};
+local $ENV{REPOSITORIO_DB_USER} = $ENV{REPOSITORIO_TEST_DB_USER};
+local $ENV{REPOSITORIO_DB_PASSWORD} = $ENV{REPOSITORIO_TEST_DB_PASSWORD};
+
+require DBI;
+my $setup = DBI->connect($ENV{REPOSITORIO_DB_DSN}, $ENV{REPOSITORIO_DB_USER}, $ENV{REPOSITORIO_DB_PASSWORD}, {RaiseError => 1});
+my $schema = $setup->quote_identifier('repositorio_sbom_test_' . $$ . '_' . time);
+$setup->do("CREATE SCHEMA $schema");
+END { $setup->do("DROP SCHEMA $schema CASCADE") if $setup && $schema }
+
+local $ENV{PGOPTIONS} = join ' ', grep { length } ($ENV{PGOPTIONS} // '', "-c search_path=$schema");
+my $db = Rex::Repositorio::Database->connect_from_env;
+$db->initialize;
+$db->initialize;
+$db->create_admin('Maintainer', 'Beispielpasswort-Für-Tests');
+
+my $temp = tempdir(CLEANUP => 1);
+local $ENV{REPO_CONFIG} = encode_json({RepositoryRoot => $temp, Repository => {}});
+my $scanner = File::Spec->catfile($temp, 'trivy');
+open my $stub, '>', $scanner or die $!;
+print {$stub} <<'SCRIPT';
+#!/bin/sh
+[ "$1" = sbom ] || exit 80
+while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
+[ "$1" = --output ] && [ -f "$3" ] || exit 81
+cat > "$2" <<'JSON'
+{"SchemaVersion":2,"ArtifactName":"fixture.sbom","Results":[{"Vulnerabilities":[{"VulnerabilityID":"CVE-2099-0001","PkgName":"example","InstalledVersion":"1.0.0","PkgIdentifier":{"PURL":"pkg:npm/example@1.0.0"},"Severity":"HIGH","FixedVersion":"1.0.1"}]}]}
+JSON
+SCRIPT
+close $stub or die $!;
+chmod 0700, $scanner or die $!;
+local $ENV{REPOSITORIO_TRIVY} = $scanner;
+my $t = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+my $prefix = '/_repositorio/admin';
+my $path = "$prefix/infrastructure";
+$t->get_ok($path)->status_is(401);
+$t->post_ok("$prefix/session" => json => {username => 'maintainer', password => 'Beispielpasswort-Für-Tests'})->status_is(201);
+my $auth = {Authorization => 'Bearer ' . $t->tx->res->json->{token}};
+$t->get_ok($path => $auth)->status_is(200)->json_is('/nodes', [])->json_is('/username', 'maintainer');
+
+sub add_node {
+  my ($kind, $name, $parent, $status) = @_;
+  $t->post_ok("$path/nodes" => $auth => json => {kind => $kind, name => $name, parentId => $parent})->status_is($status // 201);
+  return $t->tx->res->json->{id};
+}
+
+my $commerce = add_node('group', 'Team Commerce', undef);
+my $finance = add_node('group', 'Team Finanzen', undef);
+my $edge = add_node('system', 'edge-prod-01', $commerce);
+my $shop = add_node('system', 'shop-prod-01', $commerce);
+my $checkout = add_node('service', 'Checkout München', $shop);
+add_node('service', 'Nicht zulässig', $finance, 400);
+add_node('system', 'SHOP-PROD-01', $commerce, 409);
+$t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'edge-prod-01', parentId => $commerce})->status_is(409);
+
+$t->post_ok("$path/links" => $auth => json => {sourceId => $edge, targetId => $checkout, relationship => 'forwards_to', impact => 'required'})
+  ->status_is(200)->json_is('/targetId', $checkout);
+my $connection = $t->tx->res->json->{id};
+$t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'shop-prod-01', parentId => $finance})->status_is(200)->json_is('/parentId', $finance);
+
+my $bom = encode_json({
+  bomFormat => 'CycloneDX', specVersion => '1.6',
+  components => [{'bom-ref' => 'npm-example', type => 'library', name => 'example', version => '1.0.0', purl => 'pkg:npm/example@1.0.0'}],
+});
+my $upload = { %$auth, 'Content-Type' => 'application/octet-stream' };
+$t->post_ok("$path/imports?target=$finance&filename=fixture.cdx.json" => $upload => $bom)->status_is(400);
+$t->post_ok("$path/imports?target=$checkout&filename=fixture.cdx.json" => $upload => '{}')->status_is(422);
+$t->post_ok("$path/imports?target=$checkout&filename=fixture.cdx.json" => $upload => $bom)->status_is(202);
+my $id = $t->tx->res->json->{id};
+
+sub wait_for_scan {
+  my $info;
+  for (1 .. 100) {
+    Mojo::IOLoop->one_tick if Mojo::IOLoop->is_running;
+    $info = $db->infrastructure->import_details($id);
+    return $info if $info->{state} ne 'scanning';
+    $t->ua->get("$path/imports/$id" => $auth);
+    sleep 0.05;
+  }
+  return $info;
+}
+
+is wait_for_scan()->{state}, 'scanned', 'asynchronous scanner completes';
+$t->get_ok("$path/imports/$id" => $auth)->status_is(200)->json_is('/findings/0/componentId', 'npm-example')
+  ->json_is('/findings/0/fixedVersion', '1.0.1');
+$t->get_ok($path => $auth)->status_is(200)->json_is('/latest/0/cves/0/id', 'CVE-2099-0001')
+  ->json_is('/links/0/id', $connection);
+
+{
+  local $ENV{REPOSITORIO_TRIVY} = File::Spec->catfile($temp, 'missing-trivy');
+  $t->post_ok("$path/imports/$id/rescan" => $auth)->status_is(202);
+  is wait_for_scan()->{state}, 'failed', 'missing scanner marks the scan failed while preserving the import';
+}
+$t->post_ok("$path/imports/$id/rescan" => $auth)->status_is(202);
+is wait_for_scan()->{state}, 'scanned', 'failed imports can be scanned again';
+$t->delete_ok("$path/links/$connection" => $auth)->status_is(204);
+$t->get_ok($path => $auth)->status_is(200)->json_is('/links', []);
+
+done_testing;

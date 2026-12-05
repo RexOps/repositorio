@@ -1,0 +1,181 @@
+package Rex::Repositorio::Infrastructure;
+
+use strict;
+use warnings;
+use JSON::XS ();
+use Digest::SHA 'sha256_hex';
+use MIME::Base64 qw(encode_base64 decode_base64);
+
+# VERSION
+
+my $json = JSON::XS->new;
+my $state = q{CASE WHEN state = 'scanning' AND started_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+  THEN 'interrupted' ELSE state END};
+my $fields = qq{id::text, node_id::text AS "nodeId", filename, format, digest, artifact,
+  package_count AS "packageCount", file_count AS "fileCount", $state AS state, message,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
+  to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "finishedAt"};
+my $node_fields = 'id::text, kind, parent_id::text AS "parentId", name, environment';
+my $link_fields = 'id::text, source_id::text AS "sourceId", target_id::text AS "targetId", relationship, impact';
+
+sub new { return bless {dbh => $_[1]}, $_[0] }
+
+sub initialize {
+  my ($class, $dbh) = @_;
+  $dbh->do(q{
+    CREATE TABLE IF NOT EXISTS repositorio_infrastructure_nodes (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      kind text NOT NULL CHECK (kind IN ('group', 'system', 'service')),
+      parent_id bigint REFERENCES repositorio_infrastructure_nodes (id),
+      name text NOT NULL,
+      environment text,
+      CHECK ((kind = 'group') = (parent_id IS NULL)),
+      CHECK ((kind = 'system') = (environment IS NOT NULL))
+    )
+  });
+  $dbh->do(q{
+    CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_name
+    ON repositorio_infrastructure_nodes (COALESCE(parent_id, 0), lower(name))
+  });
+  $dbh->do(q{
+    CREATE TABLE IF NOT EXISTS repositorio_infrastructure_links (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      source_id bigint NOT NULL REFERENCES repositorio_infrastructure_nodes (id),
+      target_id bigint NOT NULL REFERENCES repositorio_infrastructure_nodes (id),
+      relationship text NOT NULL CHECK (relationship IN ('forwards_to', 'calls', 'depends_on')),
+      impact text NOT NULL CHECK (impact IN ('required', 'redundant', 'unknown')),
+      CHECK (source_id <> target_id),
+      UNIQUE (source_id, target_id, relationship)
+    )
+  });
+  $dbh->do(q{
+    CREATE TABLE IF NOT EXISTS repositorio_sbom_imports (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      node_id bigint NOT NULL REFERENCES repositorio_infrastructure_nodes (id),
+      filename text NOT NULL,
+      format text NOT NULL,
+      digest text NOT NULL,
+      artifact text NOT NULL,
+      document bytea NOT NULL,
+      inventory jsonb NOT NULL,
+      package_count integer NOT NULL,
+      file_count integer NOT NULL,
+      findings jsonb NOT NULL DEFAULT '[]',
+      cves jsonb NOT NULL DEFAULT '[]',
+      state text NOT NULL DEFAULT 'scanning' CHECK (state IN ('scanning', 'scanned', 'failed')),
+      message text,
+      attempt integer NOT NULL DEFAULT 1,
+      created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      started_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      finished_at timestamptz
+    )
+  });
+  $dbh->do(q{
+    CREATE INDEX IF NOT EXISTS repositorio_sbom_imports_node
+    ON repositorio_sbom_imports (node_id, id DESC)
+  });
+}
+
+sub overview {
+  my ($self) = @_;
+  my $dbh = $self->{dbh};
+  my $latest = $dbh->selectall_arrayref(qq{
+    SELECT DISTINCT ON (node_id) $fields, cves
+    FROM repositorio_sbom_imports ORDER BY node_id, id DESC
+  }, {Slice => {}});
+  $_->{cves} = $_->{state} eq 'scanned' ? $json->decode($_->{cves}) : [] for @$latest;
+  return {
+    nodes => $dbh->selectall_arrayref("SELECT $node_fields FROM repositorio_infrastructure_nodes ORDER BY lower(name), id", {Slice => {}}),
+    links => $dbh->selectall_arrayref("SELECT $link_fields FROM repositorio_infrastructure_links ORDER BY id", {Slice => {}}),
+    latest => $latest,
+    imports => $dbh->selectall_arrayref("SELECT $fields FROM repositorio_sbom_imports ORDER BY id DESC LIMIT 50", {Slice => {}}),
+  };
+}
+
+sub node {
+  my ($self, $id) = @_;
+  return $self->{dbh}->selectrow_hashref("SELECT $node_fields FROM repositorio_infrastructure_nodes WHERE id = ?", undef, $id);
+}
+
+sub save_node {
+  my ($self, $id, $kind, $parent, $name, $environment) = @_;
+  my $dbh = $self->{dbh};
+  my $row;
+  return $dbh->selectrow_hashref(qq{
+    INSERT INTO repositorio_infrastructure_nodes (kind, parent_id, name, environment) VALUES (?, ?, ?, ?)
+    ON CONFLICT DO NOTHING RETURNING $node_fields
+  }, undef, $kind, $parent, $name, $environment) unless defined $id;
+  my $ok = eval {
+    $row = $dbh->selectrow_hashref(qq{
+      UPDATE repositorio_infrastructure_nodes SET parent_id = ?, name = ?, environment = ?
+      WHERE id = ? RETURNING $node_fields
+    }, undef, $parent, $name, $environment, $id);
+    1;
+  };
+  return $row if $ok;
+  return if ($dbh->state // '') eq '23505';
+  die $@;
+}
+
+sub save_link {
+  my ($self, $source, $target, $relationship, $impact) = @_;
+  return $self->{dbh}->selectrow_hashref(qq{
+    INSERT INTO repositorio_infrastructure_links (source_id, target_id, relationship, impact) VALUES (?, ?, ?, ?)
+    ON CONFLICT (source_id, target_id, relationship) DO UPDATE SET impact = EXCLUDED.impact
+    RETURNING $link_fields
+  }, undef, $source, $target, $relationship, $impact);
+}
+
+sub delete_link {
+  my ($self, $id) = @_;
+  return $self->{dbh}->do('DELETE FROM repositorio_infrastructure_links WHERE id = ?', undef, $id) > 0;
+}
+
+sub create_import {
+  my ($self, $node, $filename, $bytes, $inventory) = @_;
+  return $self->{dbh}->selectrow_hashref(q{
+    INSERT INTO repositorio_sbom_imports
+      (node_id, filename, format, digest, artifact, document, inventory, package_count, file_count)
+    VALUES (?, ?, ?, ?, ?, decode(?, 'base64'), CAST(? AS jsonb), ?, ?) RETURNING id::text, attempt
+  }, undef, $node, $filename, $inventory->{format}, sha256_hex($bytes), $inventory->{artifact}, encode_base64($bytes, ''),
+    $json->encode($inventory), $inventory->{packageCount}, $inventory->{fileCount});
+}
+
+sub import_details {
+  my ($self, $id) = @_;
+  my $row = $self->{dbh}->selectrow_hashref("SELECT $fields, inventory, findings FROM repositorio_sbom_imports WHERE id = ?", undef, $id);
+  return unless $row;
+  $row->{inventory} = $json->decode($row->{inventory});
+  $row->{findings} = $row->{state} eq 'scanned' ? $json->decode($row->{findings}) : [];
+  return $row;
+}
+
+sub retry_import {
+  my ($self, $id) = @_;
+  return $self->{dbh}->selectrow_hashref(qq{
+    UPDATE repositorio_sbom_imports SET state = 'scanning', message = NULL, finished_at = NULL,
+      started_at = CURRENT_TIMESTAMP, attempt = attempt + 1
+    WHERE id = ? AND ($state) <> 'scanning' RETURNING id::text, attempt
+  }, undef, $id);
+}
+
+sub scan_input {
+  my ($self, $id, $attempt) = @_;
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    SELECT encode(document, 'base64') AS document, inventory
+    FROM repositorio_sbom_imports WHERE id = ? AND attempt = ? AND state = 'scanning'
+  }, undef, $id, $attempt);
+  return unless $row;
+  return (decode_base64($row->{document}), $json->decode($row->{inventory}));
+}
+
+sub finish_scan {
+  my ($self, $id, $attempt, $findings, $cves, $error) = @_;
+  $self->{dbh}->do(q{
+    UPDATE repositorio_sbom_imports SET state = ?, message = ?, findings = CAST(? AS jsonb),
+      cves = CAST(? AS jsonb), finished_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND attempt = ? AND state = 'scanning'
+  }, undef, $error ? 'failed' : 'scanned', $error, $json->encode($findings), $json->encode($cves), $id, $attempt);
+}
+
+1;

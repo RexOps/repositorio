@@ -22,3 +22,35 @@
     @apply outline-2 outline-offset-2 outline-brand;
   }
 }
+
+.infra-topology {
+  background-image: radial-gradient(var(--color-line) 0.8px, transparent 0.8px);
+  background-size: 15px 15px;
+}
+
+.infra-branches {
+  position: relative;
+}
+
+.infra-branches::before {
+  position: absolute;
+  top: 0;
+  right: 12%;
+  left: 12%;
+  height: 1px;
+  background: var(--color-line);
+  content: "";
+}
+
+.infra-branch::before {
+  display: block;
+  width: 1px;
+  height: 14px;
+  margin-inline: auto;
+  background: var(--color-line);
+  content: "";
+}
+
+.infra-impact-row {
+  border-bottom: 1px solid var(--color-line);
+}

@@ -68,7 +68,7 @@ let
   frontendUrl = "http://127.0.0.1:${toString frontendPort}/admin";
 in
 {
-  packages = [ perlWithPackages pkgs.git pkgs.xz pkgs.zstd ];
+  packages = [ perlWithPackages pkgs.git pkgs.trivy pkgs.xz pkgs.zstd ];
 
   languages.javascript = {
     enable = true;

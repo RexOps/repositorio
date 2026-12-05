@@ -144,6 +144,33 @@ To run the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN`
 and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`.
 The tests create and clean up their own schema.
 
+#### Infrastructure and SBOMs
+
+Run `repositorio --db-init` on an existing admin database to add the infrastructure
+tables. Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
+systems and services. A system can move to another group while keeping its
+services, scans and connections. Configure runtime connections with their direction
+and redundancy. The outage simulation uses these configured paths across groups.
+
+Use **SBOM-Import** to upload a CycloneDX JSON or SPDX 2.x file (JSON or tag-value,
+up to 10 MiB) and assign it to a system or service. For example:
+
+```sh
+trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4
+```
+
+The backend runs `trivy sbom` asynchronously after each import. Install Trivy in
+the backend process's PATH or set `REPOSITORIO_TRIVY` to an absolute executable
+path. The development environment includes it. The server needs a writable
+Trivy cache and access to the configured vulnerability database repositories
+when the database needs updating. The import remains available if a scan
+fails, and **Erneut versuchen** restarts the scan.
+
+Every scope counts distinct CVE IDs from the latest SBOM per target using the
+highest reported severity for each ID. Scan coverage shows how many targets
+have a completed scan. Package edges and file paths come from the SBOM where
+available. Runtime connections are configured in the Service Tree.
+
 ### Need help?
 
 If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.
