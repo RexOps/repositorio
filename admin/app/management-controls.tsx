@@ -86,6 +86,7 @@ export function MirrorFields() {
       type: preset.type,
       url: preset.url,
       dist: preset.type === "Apt" ? preset.dist : "",
+      ecosystem: preset.ecosystem,
     } : initialMirrorDraft);
   }
 
@@ -117,7 +118,7 @@ export function MirrorFields() {
         <Field label="Komponente"><input name="component" value={draft.component} onChange={(event) => updateField("component", event.target.value)} required className={inputClass} /></Field>
         <Field label="Architektur"><input name="arch" value={draft.arch} onChange={(event) => updateField("arch", event.target.value)} required className={inputClass} /></Field>
       </div>}
-      <Field label="OSV-Ökosystem (optional)"><input name="ecosystem" placeholder="Debian:13" className={inputClass} /></Field>
+      <Field label="OSV-Ökosystem (optional)"><input name="ecosystem" value={draft.ecosystem} onChange={(event) => updateField("ecosystem", event.target.value)} placeholder="Debian:13" className={inputClass} /></Field>
     </>
   );
 }
