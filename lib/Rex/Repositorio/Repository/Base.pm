@@ -26,7 +26,8 @@ use Errno qw(EAGAIN EINTR EWOULDBLOCK);
 use Fcntl qw(LOCK_EX LOCK_NB);
 use JSON::XS qw(encode_json decode_json);
 use Rex::Repositorio::Errata;
-use Time::HiRes 'sleep';
+use Rex::Repositorio::Repository::DownloadTimeout;
+use Time::HiRes qw(alarm sleep);
 use URI;
 
 # VERSION
@@ -35,6 +36,11 @@ has app  => ( is => 'ro' );
 has repo => ( is => 'ro' );
 has mirror_cancel => ( is => 'ro' );
 has mirror_progress => ( is => 'ro' );
+
+use constant DEFAULT_DOWNLOAD_TIMEOUT => 120;
+use constant DOWNLOAD_TIMEOUT_ATTEMPTS => 3;
+
+my %download_address = (both => undef, ipv4 => '0.0.0.0', ipv6 => '::');
 
 sub _check_mirror_cancel {
   my ($self, $force) = @_;
@@ -60,9 +66,11 @@ sub _lock_mirror_directory {
 }
 
 sub ua {
-  my ($self) = @_;
+  my ($self, %option) = @_;
 
-  my %option;
+  my $family = $self->repo->{ip_family};
+  $option{local_address} = $download_address{$family}
+    if defined $family && exists $download_address{$family};
   if ( exists $self->repo->{key} && exists $self->repo->{cert} ) {
 
     # we need ssl client cert authentication
@@ -74,6 +82,33 @@ sub ua {
   }
 
   return $self->app->ua(%option);
+}
+
+sub _get_with_idle_timeout {
+  my ($self, $url, $timeout, $receive) = @_;
+  # The socket timeout can apply separately to multiple resolved addresses.
+  # Limit the entire wait for data, including connection setup and redirects.
+  my $ua = $self->ua(timeout => $timeout + 1);
+  my ($response, $timed_out);
+  local $SIG{ALRM} = sub {
+    $timed_out = 1;
+    die "Download idle timeout\n";
+  };
+  try {
+    alarm($timeout);
+    $response = $ua->get($url, ':content_cb' => sub {
+      my ($data) = @_;
+      return unless length $data;
+      alarm(0);
+      $receive->(@_);
+      alarm($timeout);
+    });
+  } catch {
+    die $_ unless $timed_out;
+  } finally {
+    alarm(0);
+  };
+  return ($response, $timed_out);
 }
 
 sub download_gzip {
@@ -289,11 +324,12 @@ sub _download_binary_file {
     unlink $option{dest};
   }
 
-  my $retry_count = 0;
+  my ($retry_count, $timeouts) = (0, 0);
   my $max_retries = $self->app->config->{DownloadRetryCount} // 3;
+  my $timeout = $self->repo->{download_timeout} // ($self->app->config->{DownloadTimeout} || DEFAULT_DOWNLOAD_TIMEOUT);
   my $success;
   my $progress = $self->mirror_progress;
-  my $remote_path = $progress ? URI->new($option{url})->path : undef;
+  my $remote_path = URI->new($option{url})->path;
 
   while (!$success && $retry_count <= $max_retries ) {
     my $t1 = time();
@@ -301,9 +337,8 @@ sub _download_binary_file {
     $progress->begin_file($remote_path, _known_file_size($option{expected_size})) if $progress;
     open my $fh, '>', $option{dest} or confess "Cannot open $option{dest}: $!";
     binmode $fh;
-    my $resp = $self->ua->get(
-      $option{url},
-      ':content_cb' => sub {
+    my ($resp, $timed_out) = $self->_get_with_idle_timeout(
+      $option{url}, $timeout, sub {
         my ( $data, $response, $protocol ) = @_;
         $self->_check_mirror_cancel;
         print {$fh} $data or die "Cannot write $option{dest}: $!\n";
@@ -316,6 +351,13 @@ sub _download_binary_file {
     my $tdiff = time() - $t1;
     $self->app->logger->debug("_download_binary_file: $option{url} took: ${tdiff} seconds");
 
+    if ($timed_out) {
+      unlink $option{dest} or confess "Cannot remove incomplete download $option{dest}: $!";
+      my $error = Rex::Repositorio::Repository::DownloadTimeout->new($remote_path, $timeout, ++$timeouts);
+      die $error if $timeouts >= DOWNLOAD_TIMEOUT_ATTEMPTS;
+      $self->app->logger->error($error->message . ' Erneuter Verbindungsaufbau.');
+      next;
+    }
     if ( !$resp->is_success || $resp->header('Client-Aborted') ) {
       unlink $option{dest};
       return if $option{missing_ok} && $resp->code == 404;

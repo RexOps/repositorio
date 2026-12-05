@@ -1,7 +1,7 @@
 import { AlertCircle, Database, Folder, LoaderCircle, Plus, Shield } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ActionForm, AutoRefresh, CopyValue, Field, inputClass, MirrorFields, PackageCheck, SourceFields } from "./management-controls";
+import { ActionForm, AutoRefresh, CopyValue, Field, inputClass, MirrorDownloadFields, MirrorFields, PackageCheck, SourceFields } from "./management-controls";
 import type { Activity, MirrorOperation, Operation, Registry, Security } from "./management";
 import { formatName, type Repository } from "./repositories";
 
@@ -61,7 +61,7 @@ function isActive(state: Operation["state"]) {
 }
 
 function isResumable(state: Operation["state"]) {
-  return state === "cancelled" || state === "interrupted";
+  return state === "cancelled" || state === "failed" || state === "interrupted";
 }
 
 function JobStatus({ state }: { state: Operation["state"] }) {
@@ -98,7 +98,7 @@ function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }
   return <section className={`${card} mb-5`}>
     <h2 className="border-b border-line px-5 py-4 font-semibold">Synchronisierungen</h2>
     <ul className="max-h-80 divide-y divide-line overflow-auto">
-      {jobs.map(({ id, repository, state }) => <li key={id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+      {jobs.map(({ id, repository, state, message }) => <li key={id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
         <Link href={{ pathname: "/mirror", query: { repository } }} className="flex-1 break-all font-mono text-sm text-brand-strong hover:underline">{repository}</Link>
         <JobStatus state={state} />
         <MirrorJobLink id={id} />
@@ -106,6 +106,7 @@ function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }
           <ActionForm action="controlOperation" fields={{ id, command: "cancel" }} label="Abbrechen" danger />}
         {editable && isResumable(state) &&
           <ActionForm action="controlOperation" fields={{ id, command: "resume" }} label="Fortsetzen" />}
+        {state === "failed" && message && <p className="w-full break-words text-sm text-red-800">{message}</p>}
       </li>)}
     </ul>
   </section>;
@@ -134,10 +135,13 @@ export function MirrorJobView({ job }: { job: MirrorOperation }) {
           <JobStatus state={job.state} />
           {(job.state === "queued" || job.state === "running") &&
             <ActionForm action="controlOperation" fields={{ id: job.id, command: "cancel" }} label="Abbrechen" danger />}
+          {job.latest && isResumable(job.state) &&
+            <ActionForm action="controlOperation" fields={{ id: job.id, command: "resume" }} label="Fortsetzen" />}
         </div>
       </div>
       <div className="space-y-5 px-5 py-4">
-        {job.message && <p className="text-sm text-muted">{job.message}</p>}
+        {job.message && <p role={job.state === "failed" ? "alert" : undefined}
+          className={`break-words text-sm ${job.state === "failed" ? "text-red-800" : "text-muted"}`}>{job.message}</p>}
         {active && progress && <p className="text-sm font-medium">{mirrorPhases[progress.phase]}</p>}
         <dl className="grid gap-4 sm:grid-cols-3">
           <div>
@@ -210,6 +214,15 @@ export function MirrorsView({ repositories, activity, active, editable }: {
           <Pill tone={selected.ready ? "green" : "amber"}>{selected.ready ? "head vorhanden" : "head fehlt"}</Pill>
           <span className="text-sm text-muted">Laufender Stand</span>
         </div>
+        {editable && selected.download && <details key={selected.name} className="border-t border-line px-5 py-4">
+          <summary className="cursor-pointer rounded-sm text-sm font-medium text-brand-strong">Download-Einstellungen</summary>
+          <div className="mt-3">
+            <p className="mb-3 text-sm text-muted">Änderungen gelten ab der nächsten Synchronisierung.</p>
+            <ActionForm action="mirrorDownload" fields={{ repository: selected.name }} label="Speichern">
+              <MirrorDownloadFields settings={selected.download} />
+            </ActionForm>
+          </div>
+        </details>}
         <div className="border-t border-line px-5 py-4">
           <h3 className="font-semibold">Snapshots ({selected.snapshots.length})</h3>
           {editable && (selected.ready || selected.snapshots.length > 0) && <details key={selected.name} className="my-4 rounded-md border border-line px-4 py-3">

@@ -35,13 +35,15 @@ has logger     => ( is => 'ro' );
 
 sub ua {
   my ( $self, %option ) = @_;
-  my $ua = LWP::UserAgent->new;
+  my $local_address = exists $option{local_address}
+    ? $option{local_address} : $self->config->{DownloadLocalAddress};
+  my $ua = LWP::UserAgent->new(local_address => $local_address);
   $ua->env_proxy;
 
-  if ( $self->config->{DownloadTimeout} ) {
-    $self->logger->debug(
-      "Setting download timeout to: " . $self->config->{DownloadTimeout} );
-    $ua->timeout( $self->config->{DownloadTimeout} );
+  my $timeout = $option{timeout} // $self->config->{DownloadTimeout};
+  if ($timeout) {
+    $self->logger->debug("Setting download timeout to: $timeout");
+    $ua->timeout($timeout);
   }
 
   if ( exists $option{ssl_opts} ) {

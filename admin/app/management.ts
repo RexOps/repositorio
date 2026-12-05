@@ -10,6 +10,7 @@ export type Operation = {
 };
 
 export type MirrorOperation = Operation & {
+  latest: boolean;
   progress: {
     phase: "metadata" | "planning" | "packages" | "images" | "publishing";
     transferredBytes: number;

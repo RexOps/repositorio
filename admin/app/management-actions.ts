@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { requestAdmin, sessionToken, type AdminEndpoint } from "./admin-api";
 
 type ActionState = { error?: string; message?: string };
@@ -17,8 +18,14 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
   switch (action) {
     case "mirror":
       endpoint = "/mirrors";
-      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem", "sync"];
+      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem", "sync", "ipFamily", "downloadTimeout"];
       message = "Mirror angelegt. Synchronisierung eingeplant.";
+      break;
+    case "mirrorDownload":
+      endpoint = "/mirrors/download";
+      fields = ["repository", "ipFamily", "downloadTimeout"];
+      method = "PUT";
+      message = "Download-Einstellungen gespeichert.";
       break;
     case "operation":
       endpoint = "/operations";
@@ -52,6 +59,7 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
     if (typeof value === "string") body[field] = value.trim();
   }
 
+  let resumedJob: string | undefined;
   try {
     const response = await requestAdmin(endpoint, {
       method,
@@ -64,9 +72,14 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
       return { error: response.status < 500 && typeof result.error === "string"
         ? result.error : "Die Aktion konnte nicht ausgeführt werden." };
     }
+    if (action === "controlOperation" && body.command === "resume") {
+      const { id } = await response.json();
+      if (typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id)) resumedJob = id;
+    }
     revalidatePath("/", "layout");
-    return { message };
   } catch {
     return { error: "Die Verbindung zur Admin-API ist gerade nicht verfügbar." };
   }
+  if (resumedJob) redirect(`/mirror?job=${resumedJob}`);
+  return { message };
 }

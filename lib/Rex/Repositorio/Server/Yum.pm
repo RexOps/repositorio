@@ -44,6 +44,7 @@ sub startup {
       $admin->post('/session')->to('admin#login');
       $admin->delete('/session')->to('admin#logout');
       $admin->post('/mirrors')->to('manage#add_mirror');
+      $admin->put('/mirrors/download')->to('manage#update_mirror_download');
       $admin->get('/operations')->to('manage#operations');
       $admin->get('/operations/:id')->to('manage#operation_details');
       $admin->post('/operations')->to('manage#start_operation');

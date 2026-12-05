@@ -4,10 +4,10 @@ import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useState, type ReactNode } from "react";
 import { runAdminAction } from "./management-actions";
 import { initialMirrorDraft, mirrorPresetGroups, mirrorPresets, type MirrorDraft } from "./mirror-presets";
-import type { Repository } from "./repositories";
+import type { MirrorDownload, Repository } from "./repositories";
 
 export function ActionForm({ action, fields, label, children, danger }: {
-  action: "mirror" | "operation" | "controlOperation" | "deleteTag" | "securitySource";
+  action: "mirror" | "mirrorDownload" | "operation" | "controlOperation" | "deleteTag" | "securitySource";
   fields?: Record<string, string>;
   label: string;
   children?: ReactNode;
@@ -73,6 +73,20 @@ export function SourceFields({ format, configured, ecosystem }: { format: string
   </div>;
 }
 
+export function MirrorDownloadFields({ settings }: { settings?: MirrorDownload }) {
+  return <div className="grid gap-3 sm:grid-cols-2">
+    <Field label="IP-Version"><select name="ipFamily" defaultValue={settings?.ipFamily ?? "default"} className={inputClass}>
+      <option value="default">Serverstandard</option>
+      <option value="both">IPv4 und IPv6</option>
+      <option value="ipv4">Nur IPv4</option>
+      <option value="ipv6">Nur IPv6</option>
+    </select></Field>
+    <Field label="Timeout ohne Daten (Sekunden)"><input name="downloadTimeout" type="number" min={1} max={86400}
+      defaultValue={settings?.timeout ?? ""} placeholder={settings ? String(settings.defaultTimeout) : "Serverstandard"}
+      className={inputClass} /></Field>
+  </div>;
+}
+
 export function MirrorFields() {
   const [presetName, setPresetName] = useState("");
   const [draft, setDraft] = useState(initialMirrorDraft);
@@ -119,6 +133,7 @@ export function MirrorFields() {
         <Field label="Architektur"><input name="arch" value={draft.arch} onChange={(event) => updateField("arch", event.target.value)} required className={inputClass} /></Field>
       </div>}
       <Field label="OSV-Ökosystem (optional)"><input name="ecosystem" value={draft.ecosystem} onChange={(event) => updateField("ecosystem", event.target.value)} placeholder="Debian:13" className={inputClass} /></Field>
+      <MirrorDownloadFields />
     </>
   );
 }

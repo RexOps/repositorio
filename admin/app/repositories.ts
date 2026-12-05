@@ -1,3 +1,9 @@
+export type MirrorDownload = {
+  ipFamily: "default" | "both" | "ipv4" | "ipv6";
+  timeout: number | null;
+  defaultTimeout: number;
+};
+
 export type Repository = {
   name: string;
   format: string;
@@ -8,6 +14,7 @@ export type Repository = {
   component: string | null;
   sourceHost: string | null;
   snapshots: string[];
+  download?: MirrorDownload;
 };
 
 const formats: Record<string, string> = {

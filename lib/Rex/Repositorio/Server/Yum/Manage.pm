@@ -3,7 +3,7 @@ package Rex::Repositorio::Server::Yum::Manage;
 use Mojo::Base 'Rex::Repositorio::Server::Yum::Admin';
 use File::Spec;
 use Mojo::IOLoop::Subprocess;
-use Mojo::JSON 'decode_json';
+use Mojo::JSON qw(decode_json true false);
 use Mojo::URL;
 use Rex::Repositorio::Errata;
 use Rex::Repositorio::Errata::OSV;
@@ -27,7 +27,9 @@ sub add_mirror {
       && ($url->scheme // '') =~ /\Ahttps?\z/ && length($url->host // '')
       && !defined($url->userinfo) && !defined($url->fragment) && !length($url->query->to_string);
 
-    my %settings = (type => $type, local => $name, url => $url->to_string);
+    my $download = $self->_mirror_download_settings($data);
+    return unless defined $download;
+    my %settings = (type => $type, local => $name, url => $url->to_string, %$download);
     my ($arch, $dist, $component, $ecosystem) = @{$data}{qw(arch dist component ecosystem)};
     if ($type eq 'Apt') {
       return $self->_error(400, 'APT benötigt Distribution, Komponente und Architektur.')
@@ -61,6 +63,36 @@ sub add_mirror {
   });
 }
 
+sub update_mirror_download {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db) = @_;
+    my $data = $self->_json_body;
+    my $settings = $self->_mirror_download_settings($data);
+    return unless defined $settings;
+    my $name = $db->set_mirror_download_settings($data->{repository}, $settings);
+    return $self->_error(404, 'Mirror nicht gefunden.') unless defined $name;
+    return $self->render(json => {repository => $name});
+  });
+}
+
+sub _mirror_download_settings {
+  my ($self, $data) = @_;
+  my ($family, $timeout) = map { $data->{$_} // '' } qw(ipFamily downloadTimeout);
+  if ($family !~ /\A(?:default|both|ipv4|ipv6)?\z/) {
+    $self->_error(400, 'Wähle IPv4, IPv6, beide IP-Versionen oder den Serverstandard.');
+    return;
+  }
+  if ($timeout ne '' && ($timeout !~ /\A[1-9][0-9]{0,4}\z/ || $timeout > 86400)) {
+    $self->_error(400, 'Gib für das Timeout ganze Sekunden von 1 bis 86400 ein.');
+    return;
+  }
+  my %settings;
+  $settings{ip_family} = $family if $family ne '' && $family ne 'default';
+  $settings{download_timeout} = 0 + $timeout if $timeout ne '';
+  return \%settings;
+}
+
 sub operations {
   my ($self) = @_;
   return $self->_with_session(sub { $self->render(json => shift->operations) });
@@ -74,6 +106,7 @@ sub operation_details {
     return $self->_error(400, 'Ungültige Auftragsnummer.') unless _valid_operation_id($id);
     my $job = $db->mirror_operation_details($id);
     return $self->_error(404, 'Synchronisierung nicht gefunden.') unless $job;
+    $job->{latest} = $job->{latest} ? true : false;
     return $self->render(json => $job);
   });
 }

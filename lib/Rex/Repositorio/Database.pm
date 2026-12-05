@@ -143,6 +143,17 @@ sub set_errata_source {
   }, undef, $mode eq 'osv' ? $ecosystem : undef, JSON::XS->new->encode(\%source), $name);
 }
 
+sub set_mirror_download_settings {
+  my ($self, $name, $settings) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_repositories
+       SET settings = settings - 'ip_family' - 'download_timeout' || CAST(? AS jsonb)
+     WHERE name = ? AND settings->>'type' IN ('Apt', 'Yum', 'OpenSuSE')
+       AND coalesce(settings->>'url', '') <> ''
+     RETURNING name
+  }, undef, JSON::XS->new->encode($settings), $name);
+}
+
 sub queue_operation {
   my ($self, $name, $kind, $resume_id) = @_;
   return $self->_insert_operation($name, $kind) unless $kind eq 'mirror';
@@ -161,7 +172,7 @@ sub queue_operation {
     }, undef, $name);
     return if $latest && $latest->{state} =~ /\A(?:queued|running|cancelling)\z/;
     return if defined $resume_id && (!$latest || $latest->{id} ne $resume_id
-      || $latest->{state} !~ /\A(?:cancelled|interrupted)\z/);
+      || $latest->{state} !~ /\A(?:cancelled|failed|interrupted)\z/);
     return $self->_insert_operation($name, $kind);
   });
 }
@@ -239,6 +250,10 @@ sub run_operation {
     $error = $_;
     $state = $cancelled ? 'cancelled' : 'failed';
     $message = 'Der Auftrag ist fehlgeschlagen. Details stehen im Serverprotokoll.' unless $cancelled;
+    if (ref($error) eq 'Rex::Repositorio::Repository::DownloadTimeout') {
+      $message = $error->message unless $cancelled;
+      $error = "$error";
+    }
   } finally {
     $self->_transaction(sub {
       $dbh->do(q{
@@ -282,7 +297,12 @@ sub operations {
 sub mirror_operation_details {
   my ($self, $id) = @_;
   my $operation = $self->{dbh}->selectrow_hashref(qq{
-    SELECT $operation_fields, progress FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
+    SELECT $operation_fields, progress, NOT EXISTS (
+      SELECT 1 FROM repositorio_operations newer
+       WHERE newer.repository = repositorio_operations.repository
+         AND newer.kind = 'mirror' AND newer.id > repositorio_operations.id
+    ) AS latest
+    FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
   }, undef, $id);
   return unless $operation;
   $operation->{progress} = JSON::XS->new->decode($operation->{progress}) if defined $operation->{progress};

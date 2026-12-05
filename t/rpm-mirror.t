@@ -110,6 +110,22 @@ my $manifest_path = 'repodata/repomd.xml';
     ok(!grep($_ eq "$base/$name/$package_path", @requests), 'completed RPM was not fetched again');
   };
 
+  subtest 'progress publishes the next file before its request can block' => sub {
+    local *Rex::Repositorio::Repository::MirrorProgress::clock_gettime = sub { 100 };
+    my $snapshot;
+    my $progress = Rex::Repositorio::Repository::MirrorProgress->new(sub { $snapshot = shift });
+    $progress->plan_packages(30, 0);
+    $progress->begin_file('/first.rpm', 10);
+    $progress->receive(10, 10);
+    $progress->finish_file;
+    $progress->package_done(10, 1);
+
+    $progress->begin_file('/second.rpm', 20);
+    is_deeply($snapshot->{file}, {path => '/second.rpm', receivedBytes => 0, totalBytes => 20},
+      'publishes the new file without waiting for its first bytes');
+    is($snapshot->{remainingPackageBytes}, 20, 'includes completion of the previous file');
+  };
+
   subtest 'OpenSuSE uses root RPM-MD and SHA512' => sub {
     plan skip_all => 'zstd not available' unless $zstd_available;
     my $manifest_url = "$base/suse/$manifest_path";

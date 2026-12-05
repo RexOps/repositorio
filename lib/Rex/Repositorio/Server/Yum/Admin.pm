@@ -7,6 +7,7 @@ use Mojo::URL;
 use Mojo::Util 'secure_compare';
 use Rex::Repositorio;
 use Rex::Repositorio::Database;
+use Rex::Repositorio::Repository::Base;
 use Try::Tiny;
 
 # VERSION
@@ -79,6 +80,14 @@ sub _render_repositories {
     }
 
     my $source_host = length($repo->{url} // '') ? Mojo::URL->new($repo->{url})->host : undef;
+    my %mirror_download;
+    if (defined $username && defined $source_host && ($repo->{type} // '') =~ /\A(?:Apt|Yum|OpenSuSE)\z/) {
+      $mirror_download{download} = {
+        ipFamily => $repo->{ip_family} // 'default',
+        timeout => defined $repo->{download_timeout} ? 0 + $repo->{download_timeout} : undef,
+        defaultTimeout => 0 + ($config{DownloadTimeout} || Rex::Repositorio::Repository::Base::DEFAULT_DOWNLOAD_TIMEOUT),
+      };
+    }
     push @rows, {
       name         => $name,
       format       => $repo->{type} // '',
@@ -89,6 +98,7 @@ sub _render_repositories {
       component    => $repo->{component},
       sourceHost   => $source_host,
       snapshots    => \@tags,
+      %mirror_download,
     };
   }
 

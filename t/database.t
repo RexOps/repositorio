@@ -87,6 +87,20 @@ $app->post_ok("$admin_path/mirrors" => $headers => json => {name => 'extra', typ
   ->status_is(201)->json_is('/repository', 'extra');
 is($db->repositories->{extra}->{local}, 'extra', 'mirror is stored in PostgreSQL');
 $app->get_ok($inventory_path => $headers)->status_is(200)->json_is('/repositories/1/name', 'extra');
+my $download_settings = "$admin_path/mirrors/download";
+$app->put_ok($download_settings => json => {repository => 'extra', ipFamily => 'ipv6'})->status_is(401);
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'invalid'})->status_is(400);
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', downloadTimeout => -1})->status_is(400);
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'ipv6', downloadTimeout => 60})
+  ->status_is(200);
+$app->get_ok($inventory_path => $headers)->status_is(200)
+  ->json_is('/repositories/1/download/ipFamily', 'ipv6')->json_is('/repositories/1/download/timeout', 60);
+is($db->repositories->{extra}->{url}, 'https://packages.example.invalid/', 'editing download settings keeps the upstream URL');
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'default', downloadTimeout => ''})
+  ->status_is(200);
+$app->get_ok($inventory_path => $headers)->status_is(200)
+  ->json_is('/repositories/1/download/ipFamily', 'default')->json_is('/repositories/1/download/timeout', undef)
+  ->json_is('/repositories/1/download/defaultTimeout', 120);
 
 open my $package, '>', "$root/head/apt/package.deb" or die $!;
 print {$package} 'fixture package';
@@ -213,6 +227,54 @@ $app->get_ok("$operations/$resumed_id" => $headers)->status_is(200)
 is($complete_requests, 1, 'resuming did not request the completed package again');
 is($slow_requests, 2, 'resuming retried the interrupted package');
 is(-s "$root/head/resumable/pool/slow.deb", length($long_payload), 'resumed package was published in full');
+
+my ($timed_out_requests, $timeout_example_requests, $allow_timed_out_download) = (0, 0, 0);
+$upstream->app->routes->get('/timeout/dists/stable/Release')->to(cb => sub { shift->render(data => $two_package_release) });
+$upstream->app->routes->get('/timeout/dists/stable/main/binary-amd64/Packages')->to(cb => sub { shift->render(data => $two_packages) });
+$upstream->app->routes->get('/timeout/pool/example.deb')->to(cb => sub {
+  ++$timeout_example_requests;
+  shift->render(data => $payload);
+});
+$upstream->app->routes->get('/timeout/pool/slow.deb')->to(cb => sub {
+  my $c = shift;
+  ++$timed_out_requests;
+  $c->render_later;
+  $c->write_chunk('x') if $timed_out_requests > 1;
+  return unless $allow_timed_out_download;
+
+  # Take longer than the configured inactivity limit while sending data frequently.
+  my $sent = 1;
+  my $timer = Mojo::IOLoop->recurring(0.25 => sub {
+    return $c->write_chunk('x') if ++$sent < 6;
+    $c->finish(substr($long_payload, $sent - 1));
+  });
+  $c->on(finish => sub { Mojo::IOLoop->remove($timer) });
+});
+my $timeout_url = $upstream->ua->server->url->clone->path('/timeout')->to_string;
+$app->post_ok("$admin_path/mirrors" => $headers => json => {
+  name => 'timeout', type => 'Apt', url => $timeout_url, arch => 'amd64', dist => 'stable', component => 'main',
+  ipFamily => 'ipv4', downloadTimeout => 1, sync => 1,
+})->status_is(201)->json_has('/id');
+my $timeout_job = $app->tx->res->json->{id};
+is(($wait_for_job->($timeout_job, $finished) // {})->{state}, 'failed', 'three idle attempts fail the mirror');
+is($timed_out_requests, 3, 'retried the same package exactly three times, even after partial data');
+$app->get_ok("$operations/$timeout_job" => $headers)->status_is(200)
+  ->json_is('/latest', \1)
+  ->json_like('/message', qr{Download-Timeout bei /timeout/pool/slow\.deb.*3 Versuchen.*eine Sekunde})
+  ->json_is('/progress/file/path', '/timeout/pool/slow.deb');
+ok(-f "$root/head/timeout/pool/example.deb", 'the timeout preserves complete packages');
+ok(!-e "$root/head/timeout/pool/slow.deb" && !glob("$root/head/timeout/pool/.download-*"),
+  'the incomplete package and its temporary file were discarded');
+
+$allow_timed_out_download = 1;
+$app->post_ok($control => $headers => json => {id => $timeout_job, command => 'resume'})->status_is(202);
+my $timeout_resume = $app->tx->res->json->{id};
+is(($wait_for_job->($timeout_resume, $finished) // {})->{state}, 'succeeded',
+  'resuming a failed mirror succeeds as long as incoming data resets the timer');
+is($timed_out_requests, 4, 'only one new request was needed to complete the timed-out package');
+is($timeout_example_requests, 1, 'resuming after a timeout does not fetch complete packages again');
+is(-s "$root/head/timeout/pool/slow.deb", length($long_payload), 'the resumed package was published in full');
+$app->get_ok("$operations/$timeout_job" => $headers)->status_is(200)->json_is('/latest', \0);
 
 my $queued_id = $db->queue_operation('resumable', 'mirror');
 $app->post_ok($control => $headers => json => {id => $queued_id, command => 'cancel'})

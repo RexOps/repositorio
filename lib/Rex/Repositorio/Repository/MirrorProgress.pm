@@ -23,7 +23,6 @@ sub phase {
   my ($self, $phase) = @_;
   return if $self->{phase} eq $phase;
   $self->{phase} = $phase;
-  delete $self->{announced_file};
   $self->flush;
 }
 
@@ -51,11 +50,7 @@ sub begin_file {
   my ($self, $path, $size) = @_;
   $self->{file} = { path => $path, receivedBytes => 0, totalBytes => $size };
   $self->{package_size} = $self->{phase} eq 'packages' ? $size : undef;
-  unless ($self->{announced_file}) {
-    $self->{announced_file} = 1;
-    return $self->flush;
-  }
-  $self->_publish;
+  $self->flush;
 }
 
 sub receive {

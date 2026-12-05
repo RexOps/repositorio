@@ -18,13 +18,18 @@ export const demoRepositories: Repository[] = [
 function isRepository(value: unknown): value is Repository {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<keyof Repository, unknown>;
+  const download = row.download as Repository["download"];
   return typeof row.name === "string" &&
     typeof row.format === "string" &&
     (row.kind === "mirror" || row.kind === "local") &&
     typeof row.ready === "boolean" &&
     [row.architecture, row.distribution, row.component, row.sourceHost]
       .every((field) => field === null || typeof field === "string") &&
-    Array.isArray(row.snapshots) && row.snapshots.every((tag) => typeof tag === "string");
+    Array.isArray(row.snapshots) && row.snapshots.every((tag) => typeof tag === "string") &&
+    (download === undefined || (download !== null &&
+      ["default", "both", "ipv4", "ipv6"].includes(download.ipFamily) &&
+      (download.timeout === null || typeof download.timeout === "number") &&
+      typeof download.defaultTimeout === "number"));
 }
 
 export async function getInventory(token: string): Promise<Inventory> {
