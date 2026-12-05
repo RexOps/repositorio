@@ -186,6 +186,54 @@ sub _package_index {
   return $index;
 }
 
+sub errata_inventory {
+  my ( $self, $tag, $name, $arch ) = @_;
+  my $repo_dir = $self->app->get_repo_dir( repo => $self->repo->{name}, tag => $tag );
+  my $suite_dir = "$repo_dir/dists/" . $self->_mirror_relative_path($self->repo->{dist});
+  my $release_text;
+  if ( -f "$suite_dir/InRelease" ) {
+    $release_text = _cleartext_release( io("$suite_dir/InRelease")->binary->all );
+  }
+  elsif ( -f "$suite_dir/Release" ) {
+    $release_text = io("$suite_dir/Release")->binary->all;
+  }
+  return {} unless defined $release_text;
+
+  my $release = $self->_parse_debian_release_file($release_text);
+  my %entries;
+  for my $field (@hash_fields) {
+    $entries{$_->{file}} //= $_ for @{ $release->{$field} // [] };
+  }
+  my @components = split /\s*,\s*/, ( $self->repo->{components} // $self->repo->{component} );
+  my @archs = $arch eq 'all' ? ('all') : ($arch, 'all');
+  my ( @packages, $indexes );
+  for my $component (@components) {
+    $component = $self->_mirror_relative_path($component);
+    for my $index_arch (@archs) {
+      my $base = "$component/binary-$index_arch/Packages";
+      my ($index) = grep { $entries{$_} && -f "$suite_dir/$_" }
+        map { "$base$_" } ( @index_extensions, '' );
+      next unless $index;
+      return {} unless $self->_mirror_file_matches( "$suite_dir/$index", $entries{$index} );
+      $indexes++;
+      my $records = $self->_parse_debian_package_file( $self->_read_package_index("$suite_dir/$index") );
+      for my $record (@$records) {
+        next unless ($record->{Package} // '') eq $name;
+        my $package_arch = $record->{Architecture} // '';
+        next unless $package_arch eq $arch || $package_arch eq 'all';
+        my ( $source, $source_version ) = ($record->{Source} // '') =~ /\A(\S+)(?:\s+\(([^()]+)\))?\z/;
+        push @packages, {
+          version => $record->{Version}, arch => $package_arch,
+          source => $source // $name, source_version => $source_version // $record->{Version},
+          mirrored => defined $record->{Filename}
+            && -f "$repo_dir/" . $self->_mirror_relative_path($record->{Filename}),
+        };
+      }
+    }
+  }
+  return $indexes ? {packages => \@packages} : {};
+}
+
 sub _read_package_index {
   my ( $self, $file ) = @_;
   if ( $file =~ /\.gz\z/ ) {

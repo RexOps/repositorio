@@ -25,6 +25,7 @@ GetOptions(
   "force-download",
   "list",      "add-file=s",      "remove-file=s", "init",
   "server",    "errata",          "update-errata", "package=s",
+  "errata-json",
   "version=s", "arch=s",          "clonetag=s",    "force",
   "checksums", "loglevel=s",
 );
@@ -58,7 +59,7 @@ my $log_file_level = $conf{LogFileLevel}    || 'info';
 my $screen_level   = $conf{ScreenLevel} || 'info';
 $screen_level      = $cli{'loglevel'} if $cli{'loglevel'};
 
-my $log_outputs = [[ 'Screen', 'min_level' => $screen_level, stderr => 0, newline => 1, ]];
+my $log_outputs = [[ 'Screen', 'min_level' => $screen_level, stderr => $cli{'errata-json'} ? 1 : 0, newline => 1, ]];
 push @{$log_outputs}, [ 'File', 'min_level' => $log_file_level, filename => $log_file, newline => 1, mode => '>>'] if $log_file;
 my $logger = Log::Dispatch->new(outputs => $log_outputs);
 

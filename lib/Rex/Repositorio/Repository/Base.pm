@@ -15,7 +15,6 @@ use LWP::UserAgent;
 use XML::LibXML;
 use XML::Simple;
 use Params::Validate qw(:all);
-use IO::All;
 use File::Path 'make_path';
 use File::Basename qw'dirname';
 use File::Spec;
@@ -23,8 +22,7 @@ use File::Temp;
 use File::Copy;
 use Digest::SHA;
 use Digest::MD5;
-use JSON::XS;
-use List::MoreUtils 'firstidx';
+use Rex::Repositorio::Errata;
 
 # VERSION
 
@@ -507,102 +505,18 @@ sub read_password {
 }
 
 sub get_errata {
-  my $self   = shift;
-  my %option = validate(
-    @_,
-    {
-      package => {
-        type => SCALAR
-      },
-      version => {
-        type => SCALAR
-      },
-      arch => {
-        type => SCALAR
-      },
-    }
-  );
+  my ($self, %query) = @_;
+  return $self->errata_report(%query)->{updates};
+}
 
-  my $errata_dir =
-    $self->app->get_errata_dir( repo => $self->repo->{name}, tag => "head" );
-
-  if (
-    !-f File::Spec->catfile(
-      $errata_dir, $option{arch},
-      substr( $option{package}, 0, 1 ), $option{package},
-      "errata.json"
-    )
-    )
-  {
-    return {};
-  }
-
-  my $ref = decode_json(
-    IO::All->new(
-      File::Spec->catfile(
-        $errata_dir, $option{arch},
-        substr( $option{package}, 0, 1 ), $option{package},
-        "errata.json"
-      )
-    )->slurp
-  );
-
-  my $package = $option{package};
-  my $arch    = $option{arch};
-  my $version = $option{version};
-
-  my $pkg      = $ref;
-  my @versions = keys %{$pkg};
-
-  @versions = sort { $a cmp $b } @versions;
-
-  my $idx = firstidx { ( $_ cmp $version ) == 1 } @versions;
-  if ( $idx == -1 ) {
-
-    # no updates found
-    return {};
-  }
-
-  $idx = 0 if ( $idx <= 0 );
-
-  my @update_versions = @versions[ $idx .. $#versions ];
-  my $ret;
-  for my $uv (@update_versions) {
-    $ret->{$uv} = $pkg->{$uv};
-  }
-
-  return $ret;
+sub errata_report {
+  my ($self, %query) = @_;
+  return Rex::Repositorio::Errata::report($self, %query);
 }
 
 sub update_errata {
-  my $self = shift;
-
-  my $errata_type = $self->repo->{errata};
-  $self->app->logger->debug("Updating errata of type: $errata_type");
-
-  my $data = $self->download("http://errata.repositor.io/$errata_type.tar.gz");
-  # TODO: use File::Temp
-  my $file = File::Spec->catfile(File::Spec->tmpdir(),"$errata_type.tar.gz");
-  open( my $fh, '>', $file ) or confess($!);
-  binmode $fh;
-  print $fh $data;
-  close($fh);
-
-  my $errata_dir =
-    $self->app->get_errata_dir( repo => $self->repo->{name}, tag => "head" );
-
-  make_path($errata_dir);
-
-  #XXX ewww
-  system "cd ${errata_dir} ; tar xzf ${file}"; #TODO: replace with perl
-
-  if ( $? != 0 ) {
-    confess "Error extracting errata database.";
-  }
-
-  unlink $file;
-
-  $self->app->logger->debug("Updating errata of type: ${errata_type} (done)");
+  my ($self) = @_;
+  return Rex::Repositorio::Errata::update($self);
 }
 
 1;

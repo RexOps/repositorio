@@ -144,50 +144,67 @@ A tag is just a hardlinked copy of the *head* tag.
 repositorio --tag=production --repo=rex-centos-6-x86-64
 ```
 
-### Errata
+### Errata and CVE checks
 
-It is also possible to query repositorio for the errata of a package. You can do this via command line and via a webservice. If you want to query errata you also need the errata database. Currently we provide CentOS (5, 6 and 7) and EPEL errata databases.
-
-If you want to contribute scripts to generate errata databases for other distributions, feel free to send us a pull request or join us on irc (irc.freenode.net / #rex).
-
-To configure a repository to serve also the errata, you need to configure the errata type for the repository.
+Configure OSV for each repository using its exact OSV ecosystem and release.
+The following example uses Debian 13. Other ecosystem identifiers include
+`Ubuntu:24.04:LTS` and `Rocky Linux:9`. Check the
+[OSV ecosystem definitions](https://ossf.github.io/osv-schema/#affectedpackage-field)
+for product streams such as RHEL and Ubuntu Pro.
 
 ```
-<Repository centos-6-x86-64>
-  url    = http://ftp.hosteurope.de/mirror/centos.org/6/os/x86_64/
-  local  = centos-6-x86-64/CentOS/6/rex/x86_64/
-  type   = Yum
-  errata = CentOS-6
+<Repository debian-trixie>
+  url              = https://deb.debian.org/debian/
+  local            = debian
+  type             = Apt
+  arch             = amd64
+  dist             = trixie
+  component        = main
+  errata           = osv
+  errata_ecosystem = Debian:13
 </Repository>
 ```
 
-To query the errata database you can run the following command:
-
-```
-repositorio --repo=some-repo --errata --package=openssl --arch=x86_64 --version=1.0.0-20.el6_2.3
-```
-
-If you want to query the webinterface, this will return a json structure containing all available updates:
-
-```
-curl -XGET \
-  http://your-server:3000/head/centos-6-x86-64/errata?package=openssl&arch=x86_64&version=1.0.0-20.el6_2.3
+```sh
+repositorio --repo=debian-trixie --update-errata
+repositorio --repo=debian-trixie --errata --package=openssl --arch=amd64 --version=3.5.0-1
 ```
 
-To update the errata database you can use the following command:
+The update command downloads the [OSV ZIP for the configured ecosystem](https://google.github.io/osv.dev/data/#data-dumps).
+Set `errata_archive` to a local OSV ZIP to import offline. A successful import
+replaces that repository's local index. A failed import keeps the previous
+index. Checks use the latest imported OSV data and read the package index from
+the requested tag. Use `--tag=TAG` to select a snapshot, with `head` as the default.
+APT checks can resolve the source package and version from its binary package
+record in the index. Use the snapshot containing the package being checked
+when its binary name or version differs from the source.
 
+For YUM and OpenSuSE, `repositorio` also reads the selected tag's RPM
+`updateinfo` metadata when present. Run `--mirror` to refresh it. Set
+`errata = updateinfo` for RPM-only advisory lookups. RPM advisories provide
+published updates. An exact security fix from the mirrored repository can
+close an open OSV range for that build when the advisory and OSV entry share
+an ID. Previously imported `errata.json` files remain readable. Replace the old
+CentOS or EPEL `errata` value to enable OSV or `updateinfo` for future refreshes.
+
+Use `--errata-json` for JSON output. HTTP returns the existing version-keyed
+update list by default. Request `format=details` for the same report as the JSON
+CLI output.
+
+```sh
+curl -G 'http://localhost:3000/head/debian-trixie/errata' \
+  --data-urlencode 'package=openssl' --data-urlencode 'arch=amd64' \
+  --data-urlencode 'version=3.5.0-1' --data-urlencode 'format=details'
 ```
-repositorio --repo=centos-6-x86-64 --update-errata
-```
 
-The following errata types are available:
-
-* CentOS-5
-* CentOS-6
-* CentOS-7
-* epel-5
-* epel-6
-* epel-7
+The package status is `affected`, `no_known_issues`, or `unknown`.
+`no_known_issues` means the queried package version was indexed and the
+imported data had no applicable finding. The report includes the OSV import
+timestamp. Each finding distinguishes a fix listed in the tag's package
+index, a published fix missing from the tag, unavailable package metadata, and
+an advisory without a published fix in the available sources. For fixes listed
+in the tag, `fix_mirrored` also indicates whether the package file is present
+locally, including on metadata-only mirrors.
 
 ### Serving a directory
 

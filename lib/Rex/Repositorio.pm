@@ -20,6 +20,7 @@ use File::Basename qw'dirname';
 use File::Spec;
 use File::Copy;
 use Rex::Repositorio::Repository_Factory;
+use Rex::Repositorio::Errata::Version qw(compare_versions);
 use JSON::XS;
 use Data::Dumper;
 
@@ -103,30 +104,29 @@ sub parse_cli_option {
     $self->logger->info("Finished downloading of files for $option{repo}");
   }
 
+  elsif ( exists $option{"update-errata"} && exists $option{repo} ) {
+    $self->update_errata( repo => $option{repo} );
+  }
+
+  elsif ( exists $option{errata} ) {
+    confess '--errata requires --repo, --package, --arch and --version'
+      unless exists $option{repo} && exists $option{package} && exists $option{arch} && exists $option{version};
+    $self->print_errata(
+      package => $option{package},
+      arch    => $option{arch},
+      version => $option{version},
+      repo    => $option{repo},
+      tag     => $option{tag} // 'head',
+      json    => $option{'errata-json'},
+    );
+  }
+
   elsif ( exists $option{tag} && exists $option{repo} ) {
     $self->tag(
       tag => $option{tag},
       clonetag => $option{clonetag} || 'head',
       repo => $option{repo},
       force => $option{force} || 0,
-    );
-  }
-
-  elsif ( exists $option{repo} && exists $option{"update-errata"} ) {
-    $self->update_errata( repo => $option{repo} );
-  }
-
-  elsif ( exists $option{errata}
-    && exists $option{package}
-    && exists $option{arch}
-    && exists $option{repo}
-    && exists $option{version} )
-  {
-    $self->print_errata(
-      package => $option{package},
-      arch    => $option{arch},
-      version => $option{version},
-      repo    => $option{repo},
     );
   }
 
@@ -250,79 +250,55 @@ sub list {
   $self->_print(@repos);
 }
 
+sub _errata_repository {
+  my ( $self, $name ) = @_;
+  my $repo = $self->config->{Repository}->{$name} or confess "Unknown repository: $name";
+  return Rex::Repositorio::Repository_Factory->create(
+    type => $repo->{type},
+    options => {app => $self, repo => {%$repo, name => $name}},
+  );
+}
+
 sub update_errata {
-  my $self   = shift;
-  my %option = validate(
-    @_,
-    {
-      repo => {
-        type => SCALAR
-      },
-    }
-  );
+  my ( $self, %option ) = @_;
+  return $self->_errata_repository($option{repo})->update_errata;
+}
 
-  my $repo   = $self->config->{Repository}->{ $option{repo} };
-  my $type   = $repo->{type};
-  my $repo_o = Rex::Repositorio::Repository_Factory->create(
-    type    => $type,
-    options => {
-      app  => $self,
-      repo => {
-        name => $option{repo},
-        %{$repo},
-      }
-    }
-  );
-
-  $repo_o->update_errata();
+sub errata_report {
+  my ( $self, %option ) = @_;
+  my $name = delete $option{repo};
+  return $self->_errata_repository($name)->errata_report(%option);
 }
 
 sub print_errata {
-  my $self   = shift;
-  my %option = validate(
-    @_,
-    {
-      repo => {
-        type => SCALAR
-      },
-      package => {
-        type => SCALAR
-      },
-      version => {
-        type => SCALAR
-      },
-      arch => {
-        type => SCALAR
-      },
-    }
-  );
-
-  my $repo   = $self->config->{Repository}->{ $option{repo} };
-  my $type   = $repo->{type};
-  my $repo_o = Rex::Repositorio::Repository_Factory->create(
-    type    => $type,
-    options => {
-      app  => $self,
-      repo => {
-        name => $option{repo},
-        %{$repo},
-      }
-    }
-  );
-
-  my $errata = $repo_o->get_errata(
-    arch    => $option{arch},
-    package => $option{package},
-    version => $option{version}
-  );
-
-  for my $pkg_version ( sort { $a cmp $b } keys %{$errata} ) {
-    print "Name       : $errata->{$pkg_version}->[0]->{advisory_name}\n";
-    print "Version    : $pkg_version\n";
-    print "Synopsis   : $errata->{$pkg_version}->[0]->{synopsis}\n";
-    print "References : $errata->{$pkg_version}->[0]->{references}\n";
-    print "Type       : $errata->{$pkg_version}->[0]->{type}\n";
+  my ( $self, %option ) = @_;
+  my $json = delete $option{json};
+  my $report = $self->errata_report(%option);
+  if ($json) {
+    print encode_json($report), "\n";
+    return;
+  }
+  print "Status     : $report->{status}\n";
+  print "OSV data   : $report->{osv}->{imported_at} ($report->{osv}->{ecosystem})\n" if $report->{osv};
+  for my $record (@{ $report->{advisories} }) {
+    print "$record->{id}: $record->{status}";
+    my @versions = ($record->{available_version} // (), @{ $record->{fixed_versions} }, @{ $record->{vendor_fixed_versions} });
+    print ' (' . join(', ', @versions) . ')' if @versions;
     print "\n";
+  }
+
+  my $updates = $report->{updates};
+  my $type = $self->config->{Repository}->{ $option{repo} }->{type};
+  for my $version (sort { compare_versions($type, $a, $b) } keys %$updates) {
+    for my $record (@{ $updates->{$version} }) {
+      my $references = $record->{references} // '';
+      $references = join(', ', map { $_->{url} || $_->{id} || () } @$references) if ref($references) eq 'ARRAY';
+      print "Name       : ", $record->{advisory_name} // '', "\n";
+      print "Version    : $version\n";
+      print "Synopsis   : ", $record->{synopsis} // '', "\n";
+      print "References : $references\n";
+      print "Type       : ", $record->{type} // '', "\n\n";
+    }
   }
 }
 
