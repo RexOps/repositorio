@@ -42,7 +42,7 @@ sub repositories {
   my ($candidate) = ($self->req->headers->authorization // '') =~ /\ABearer (\S+)\z/i;
   return $self->_unauthorized unless defined $candidate;
 
-  if (length($ENV{REPOSITORIO_DB_DSN} // '')) {
+  if (defined Rex::Repositorio::Database->connection_dsn($self->config)) {
     return $self->_with_session(sub {
       my ($db, $username) = @_;
       return $self->_render_repositories($self->_database_config($db), $username);
@@ -148,7 +148,7 @@ sub _unauthorized {
 sub _with_database {
   my ($self, $callback) = @_;
   return try {
-    $callback->(Rex::Repositorio::Database->connect_from_env);
+    $callback->(Rex::Repositorio::Database->connect($self->config));
   } catch {
     $self->app->log->error('Repositorio admin request failed while using PostgreSQL');
     $self->render(status => 503, json => {error => 'Administration unavailable'});

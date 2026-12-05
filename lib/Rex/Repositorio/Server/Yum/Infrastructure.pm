@@ -134,8 +134,9 @@ sub _scan {
   my ($self, $job) = @_;
   my ($id, $attempt) = @{$job}{qw(id attempt)};
   my $logger = $self->app->log;
+  my $config = $self->config;
   Mojo::IOLoop::Subprocess->new->run(sub {
-    my $store = Rex::Repositorio::Database->connect_from_env->infrastructure;
+    my $store = Rex::Repositorio::Database->connect($config)->infrastructure;
     my ($bytes, $inventory) = $store->scan_input($id, $attempt);
     return unless defined $bytes;
     my ($findings, $cves, $error) = Rex::Repositorio::SBOM::Trivy->scan($bytes, $inventory);
@@ -145,7 +146,7 @@ sub _scan {
     return unless $error;
     $logger->error("Repositorio SBOM scan worker failed for import $id");
     eval {
-      Rex::Repositorio::Database->connect_from_env->infrastructure
+      Rex::Repositorio::Database->connect($config)->infrastructure
         ->finish_scan($id, $attempt, [], [], 'Der Scan wurde unterbrochen. Versuche ihn erneut.');
     };
   });

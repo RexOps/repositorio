@@ -19,6 +19,7 @@ use File::Path 'make_path';
 use File::Basename qw'dirname';
 use File::Spec;
 use File::Copy;
+use Rex::Repositorio::Database;
 use Rex::Repositorio::Repository_Factory;
 use Rex::Repositorio::Errata::Version qw(compare_versions);
 use JSON::XS;
@@ -132,7 +133,7 @@ sub parse_cli_option {
     );
   }
 
-  elsif ( exists $option{server} && ( exists $option{repo} || length($ENV{REPOSITORIO_DB_DSN} // '') ) ) {
+  elsif ( exists $option{server} && ( exists $option{repo} || defined Rex::Repositorio::Database->connection_dsn($self->config) ) ) {
     $self->server( exists $option{repo} ? ( repo => $option{repo} ) : () );
   }
 

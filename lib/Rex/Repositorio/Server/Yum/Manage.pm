@@ -204,8 +204,9 @@ sub _valid_operation_id {
 sub _launch_operation {
   my ($self, $id, $app, $work) = @_;
   my $log = $self->app->log;
+  my $config = $self->config;
   Mojo::IOLoop::Subprocess->new->run(sub {
-    my $worker_db = Rex::Repositorio::Database->connect_from_env;
+    my $worker_db = Rex::Repositorio::Database->connect($config);
     $worker_db->run_operation($id, $work->{repository}, sub {
       my ($check_cancel) = @_;
       my $result = Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, $check_cancel, sub {
@@ -220,7 +221,7 @@ sub _launch_operation {
     if ($error) {
       $error =~ s{(https?://)[^\s/@]+@}{$1 . '[redacted]@'}ge;
       $log->error("Admin operation $id failed: $error");
-      eval { Rex::Repositorio::Database->connect_from_env->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
+      eval { Rex::Repositorio::Database->connect($config)->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
       return;
     }
     _forget_repository($work->{repository}) if ($work->{kind} // '') eq 'delete_mirror';

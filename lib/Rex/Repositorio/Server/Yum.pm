@@ -14,6 +14,7 @@ use Params::Validate qw(:all);
 use File::Basename 'dirname';
 use File::Spec::Functions 'catdir';
 use Mojo::Home;
+use Rex::Repositorio::Database;
 
 # VERSION
 
@@ -33,7 +34,7 @@ sub startup {
   $self->plugin("Rex::Repositorio::Server::Helper::RenderFile");
 
   my $r = $self->routes;
-  my $database = length($ENV{REPOSITORIO_DB_DSN} // '');
+  my $database = defined Rex::Repositorio::Database->connection_dsn($self->config);
   if ($database || length($ENV{REPOSITORIO_ADMIN_TOKEN} // '')) {
     my $admin = $r->under('/_repositorio/admin')->to(cb => sub {
       shift->res->headers->cache_control('no-store');

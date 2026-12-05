@@ -22,13 +22,38 @@ my $operation_state = q{
 my $operation_fields = qq{id::text, repository, kind, $operation_state AS state, message,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
 
-sub connect_from_env {
-  my ($class) = @_;
-  my $dsn = $ENV{REPOSITORIO_DB_DSN} // '';
-  die "Set REPOSITORIO_DB_DSN to a dbi:Pg: connection string\n" unless $dsn =~ /\Adbi:Pg:/i;
+sub connection_dsn {
+  my ($class, $config) = @_;
+  return $ENV{REPOSITORIO_DB_DSN} if length($ENV{REPOSITORIO_DB_DSN} // '');
+  return unless $config && exists $config->{DatabaseName};
+
+  my $name = $config->{DatabaseName};
+  my $host = $config->{DatabaseHost} // '127.0.0.1';
+  my $port = $config->{DatabasePort} // 5432;
+  my $sslmode = $config->{DatabaseSSLMode};
+  die "DatabaseName must contain only letters, digits, dots, underscores or hyphens\n"
+    unless defined $name && !ref($name) && $name =~ /\A[A-Za-z0-9._-]+\z/;
+  die "DatabaseHost must be a hostname or IP address\n"
+    unless !ref($host) && $host =~ /\A[A-Za-z0-9._:-]+\z/;
+  die "DatabasePort must be an integer between 1 and 65535\n"
+    unless !ref($port) && $port =~ /\A[1-9][0-9]{0,4}\z/ && $port <= 65535;
+  die "Invalid DatabaseSSLMode\n"
+    if defined $sslmode && (ref($sslmode) || $sslmode !~ /\A(?:disable|allow|prefer|require|verify-ca|verify-full)\z/);
+
+  my $dsn = "dbi:Pg:dbname=$name;host=$host;port=$port";
+  return defined $sslmode ? "$dsn;sslmode=$sslmode" : $dsn;
+}
+
+sub connect {
+  my ($class, $config) = @_;
+  my $dsn = $class->connection_dsn($config);
+  die "Configure DatabaseName in repositorio.conf or set REPOSITORIO_DB_DSN to a dbi:Pg: connection string\n"
+    unless defined $dsn && $dsn =~ /\Adbi:Pg:/i;
+  my $user = $ENV{REPOSITORIO_DB_USER};
+  $user //= $config->{DatabaseUser} if $config && !length($ENV{REPOSITORIO_DB_DSN} // '');
 
   require DBI;
-  my $dbh = DBI->connect($dsn, $ENV{REPOSITORIO_DB_USER}, $ENV{REPOSITORIO_DB_PASSWORD}, {
+  my $dbh = DBI->connect($dsn, $user, $ENV{REPOSITORIO_DB_PASSWORD}, {
     RaiseError => 1,
     PrintError => 0,
     AutoCommit => 1,
@@ -36,6 +61,8 @@ sub connect_from_env {
   });
   return bless {dbh => $dbh}, $class;
 }
+
+sub connect_from_env { return shift->connect }
 
 sub initialize {
   my ($self) = @_;

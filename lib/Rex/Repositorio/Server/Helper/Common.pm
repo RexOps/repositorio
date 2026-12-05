@@ -21,7 +21,7 @@ sub register {
 
   $app->helper(
     config => sub {
-      my $config = decode_json( $ENV{REPO_CONFIG} );
+      my $config = decode_json( $ENV{REPO_CONFIG} // '{}' );
       return $config;
     },
   );

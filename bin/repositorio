@@ -35,32 +35,17 @@ GetOptions(
 my @db_commands = grep { exists $cli{$_} } qw(db-init db-import admin-create);
 die "Use one database command at a time\n" if @db_commands > 1;
 
-if ($cli{'db-init'}) {
-  Rex::Repositorio::Database->connect_from_env->initialize;
-  print "Repositorio database initialized.\n";
-  exit 0;
-}
-
-if (exists $cli{'admin-create'}) {
-  my $db = Rex::Repositorio::Database->connect_from_env;
-  my $username = $db->create_admin($cli{'admin-create'}, _read_admin_password());
-  print "Administrator '$username' created.\n";
-  exit 0;
-}
-
 my @config_file_locations = (
   "./repositorio.conf", "/etc/rex/repositorio.conf",
   "/usr/local/etc/rex/repositorio.conf",
 );
 
-my ($config_file) = grep { -f $_ } @config_file_locations;
-
-if ( !$config_file ) {
-  confess "No configuration file found.\nLocations: "
-    . join( ", ", @config_file_locations );
-}
-
-my $conf_o = Config::General->new(
+my %conf;
+my $env_only = ($cli{'db-init'} || exists $cli{'admin-create'}) && length($ENV{REPOSITORIO_DB_DSN} // '');
+unless ($env_only) {
+  my ($config_file) = grep { -f $_ } @config_file_locations;
+  confess "No configuration file found.\nLocations: " . join(", ", @config_file_locations) unless $config_file;
+  my $config = Config::General->new(
     -ConfigFile         => $config_file,
     -UseApacheInclude   => 1,
     -IncludeDirectories => 1,
@@ -68,18 +53,31 @@ my $conf_o = Config::General->new(
     -IncludeRelative    => 1,
     -IncludeAgain       => 1,
     -AllowMultiOptions  => 0,
-);
+  );
+  %conf = $config->getall;
+}
 
-my %conf   = $conf_o->getall;
+if ($cli{'db-init'}) {
+  Rex::Repositorio::Database->connect(\%conf)->initialize;
+  print "Repositorio database initialized.\n";
+  exit 0;
+}
+
+if (exists $cli{'admin-create'}) {
+  my $db = Rex::Repositorio::Database->connect(\%conf);
+  my $username = $db->create_admin($cli{'admin-create'}, _read_admin_password());
+  print "Administrator '$username' created.\n";
+  exit 0;
+}
 
 if ($cli{'db-import'}) {
-  my $count = Rex::Repositorio::Database->connect_from_env->import_repositories($conf{Repository} // {});
+  my $count = Rex::Repositorio::Database->connect(\%conf)->import_repositories($conf{Repository} // {});
   print "Imported $count repository definitions.\n";
   exit 0;
 }
 
-if (!$cli{help} && length($ENV{REPOSITORIO_DB_DSN} // '')) {
-  $conf{Repository} = Rex::Repositorio::Database->connect_from_env->repositories;
+if (!$cli{help} && defined Rex::Repositorio::Database->connection_dsn(\%conf)) {
+  $conf{Repository} = Rex::Repositorio::Database->connect(\%conf)->repositories;
 }
 
 my $log_file       = $conf{LogFile} || undef;
