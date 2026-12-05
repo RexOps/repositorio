@@ -33,6 +33,28 @@ sub startup {
   $self->plugin("Rex::Repositorio::Server::Helper::RenderFile");
 
   my $r = $self->routes;
+  my $database = length($ENV{REPOSITORIO_DB_DSN} // '');
+  if ($database || length($ENV{REPOSITORIO_ADMIN_TOKEN} // '')) {
+    my $admin = $r->under('/_repositorio/admin')->to(cb => sub {
+      shift->res->headers->cache_control('no-store');
+      return 1;
+    });
+    $admin->get('/repositories')->to('admin#repositories');
+    if ($database) {
+      $admin->post('/session')->to('admin#login');
+      $admin->delete('/session')->to('admin#logout');
+      $admin->post('/mirrors')->to('manage#add_mirror');
+      $admin->put('/mirrors/download')->to('manage#update_mirror_download');
+      $admin->get('/operations')->to('manage#operations');
+      $admin->get('/operations/:id')->to('manage#operation_details');
+      $admin->post('/operations')->to('manage#start_operation');
+      $admin->post('/operations/control')->to('manage#control_operation');
+      $admin->get('/registry')->to('manage#registry');
+      $admin->delete('/registry/tag')->to('manage#delete_registry_tag');
+      $admin->get('/security')->to('manage#security');
+      $admin->put('/security/source')->to('manage#update_security_source');
+    }
+  }
   $r->get('/')->to('file#index');
   $r->get('/:tag')->to('file#index');
   $r->get('/:tag/:repo/errata')->to('errata#query');

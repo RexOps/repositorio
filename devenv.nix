@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
   # Nixpkgs still ships Perl 5.42. Use its build recipe with the CPAN 5.44.0 release.
@@ -35,6 +35,10 @@ let
     with ps; [
       commonsense
       ConfigGeneral
+      CryptArgon2
+      CryptURandom
+      DBI
+      DBDPg
       IOAll
       JSONXS
       libwwwperl
@@ -44,6 +48,7 @@ let
       Mojolicious
       Moose
       ParamsValidate
+      TermReadKey
       TryTiny
       XMLLibXML
       XMLSimple
@@ -56,12 +61,76 @@ let
       githubMeta
       ourPkgVersion
     ]);
+
+  backendPort = config.processes.backend.ports.http.value;
+  frontendPort = config.processes.frontend.ports.http.value;
+  backendUrl = "http://127.0.0.1:${toString backendPort}";
+  frontendUrl = "http://127.0.0.1:${toString frontendPort}/admin";
 in
 {
   packages = [ perlWithPackages pkgs.git pkgs.xz pkgs.zstd ];
 
+  languages.javascript = {
+    enable = true;
+    package = pkgs.nodejs_22;
+    npm.enable = true;
+    directory = "admin";
+  };
+
+  services.postgres = {
+    enable = true;
+    package = pkgs.postgresql_17;
+    listen_addresses = "";
+    hbaConf = "local all all peer";
+    initialDatabases = [{ name = "repositorio"; }];
+  };
+
   # MakeMaker calls the underlying Perl directly via $^X.
   env.PERL5LIB = "${perlWithPackages}/${perl.libPrefix}";
+  env.REPOSITORIO_DB_DSN = "dbi:Pg:dbname=repositorio";
+
+  processes.backend = {
+    ports.http.allocate = 3002;
+    after = [ "devenv:processes:postgres" ];
+    ready = {
+      http.get.port = backendPort;
+      period = 1;
+    };
+    exec = ''
+      set -e
+      mkdir -p "$DEVENV_STATE/repositorio/packages"
+      cd "$DEVENV_STATE/repositorio"
+      if [ ! -e repositorio.conf ]; then
+        printf '%s\n' 'RepositoryRoot = packages' 'TagStyle = TopDir' > repositorio.conf
+      fi
+      perl "$DEVENV_ROOT/bin/repositorio" --db-init
+      exec perl "$DEVENV_ROOT/bin/repositorio" --server daemon -- --listen ${backendUrl}
+    '';
+  };
+
+  processes.frontend = {
+    ports.http.allocate = 3001;
+    after = [ "devenv:processes:backend" ];
+    cwd = "${config.devenv.root}/admin";
+    env = {
+      REPOSITORIO_API_URL = backendUrl;
+      REPOSITORIO_COOKIE_SECURE = "false";
+    };
+    ready = {
+      http.get = { port = frontendPort; path = "/admin"; };
+      period = 2;
+      probe_timeout = 5;
+    };
+    exec = ''
+      set -e
+      if [ ! -x node_modules/.bin/next ] || ! cmp -s package-lock.json node_modules/.repositorio-package-lock.json; then
+        npm ci --include=dev
+        cp package-lock.json node_modules/.repositorio-package-lock.json
+      fi
+      echo "Repositorio administration: ${frontendUrl}"
+      exec ./node_modules/.bin/next dev --hostname 127.0.0.1 --port ${toString frontendPort}
+    '';
+  };
 
   enterTest = ''
     perl -e 'die "Expected Perl v5.44.0, got $^V\n" unless $^V == v5.44.0' &&

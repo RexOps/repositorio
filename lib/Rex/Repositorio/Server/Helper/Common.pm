@@ -29,6 +29,7 @@ sub register {
   $app->helper(
     repo => sub {
       my $self = shift;
+      return {} unless defined $ENV{REPO_NAME};
       return {
         %{ $self->config->{Repository}->{ $ENV{REPO_NAME} } },
         name => $ENV{REPO_NAME}

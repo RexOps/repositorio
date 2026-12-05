@@ -20,6 +20,130 @@ dzil build
 From outside the shell, run `devenv test` to check the Perl version and run
 the test suite.
 
+### Admin UI
+
+The Next.js app in `admin/` provides a signed-in repository inventory
+and admin screens for mirrors and snapshots, statistics, Docker/OCI registries,
+and package security. It runs on Node.js 22 or later. The Perl backend uses
+PostgreSQL for administrators, sessions, repository definitions, and the admin
+operation history.
+
+#### Start the development stack
+
+Run the stack from the project directory with devenv 2.
+
+```sh
+devenv up
+```
+
+This starts PostgreSQL, initializes or upgrades the local database, starts the
+Perl backend, and runs Next.js in development mode. Frontend dependencies are
+installed from `admin/package-lock.json` on the first run and when it changes.
+The frontend logs its URL, normally `http://127.0.0.1:3001/admin`. Both HTTP
+services use loopback and devenv picks free ports when their defaults are busy.
+
+While the stack is running, create an administrator once in a second terminal.
+
+```sh
+devenv shell -- perl bin/repositorio --admin-create=admin
+```
+
+The database persists under `.devenv/state/postgres/` and downloaded packages
+under `.devenv/state/repositorio/packages/`.
+Use Ctrl-C to stop the stack, or `devenv down` if started with `devenv up -d`.
+
+#### Start the services manually
+
+Create a PostgreSQL database and give the Repositorio role permission to create
+tables in its schema. Set the database connection in the Perl environment. For
+password authentication, provide `REPOSITORIO_DB_PASSWORD` through the process
+environment.
+
+```sh
+export REPOSITORIO_DB_DSN='dbi:Pg:dbname=repositorio;host=127.0.0.1;port=5432'
+export REPOSITORIO_DB_USER=repositorio
+
+repositorio --db-init
+repositorio --db-import
+repositorio --admin-create=admin
+```
+
+Run the import with the existing `repositorio.conf` in place. It copies whole
+`<Repository ...>` blocks, including Docker and OSV settings, updates matching
+names, and preserves database-only definitions. With the DSN set, PostgreSQL is
+the source for repository definitions. Global settings such as
+`RepositoryRoot`, `TagStyle`, and logging still come from the file. The
+built-in server reads repository definitions at startup and must be restarted
+after a new import. Installations without a DSN continue to read the file.
+
+The administrator command prompts for a password and asks for confirmation on
+an interactive terminal. For provisioning via a pipe, it reads one line from
+standard input. Passwords are hashed with Argon2id. Sessions expire after eight
+hours and are revoked when the user signs out.
+
+Run `repositorio --db-init` again when upgrading an existing admin database
+to apply the operation history and download progress schema. Mirror syncs, snapshot creation and
+removal, mirror removal, storage measurements, and OSV imports run in subprocesses of the Perl
+server. Their status is shown in the admin UI. The statistics cover mirror runs
+started from the admin UI. Storage is measured on request and counts shared
+hardlinks once per repository.
+
+Adding a mirror in the admin UI starts its first sync. The Mirror & Snapshots
+page shows the current sync status and lets you cancel and resume a sync.
+Cancellation takes effect at the next safe download checkpoint. Resuming
+reuses complete packages that match the upstream metadata and downloads the
+interrupted file again. The new repository metadata is published only after
+the required downloads succeed.
+
+Removing a mirror deletes its configuration, the current copy, and every snapshot.
+Removal is refused while another job for that repository is still queued or running,
+and it cannot be cancelled once it has started. `repositorio --db-import` can restore
+a definition that is still present in `repositorio.conf`. It does not restore the
+deleted files.
+
+Use **Download-Einstellungen** to choose IPv4, IPv6, or both for a mirror, its
+inactivity timeout in seconds, and how many package files to download at once.
+Parallel downloads accept a whole number from 1 to 16 and default to 1. By
+default, both address families are available and the timeout is 120 seconds.
+Unless overridden on the mirror, the server settings `DownloadLocalAddress` and
+`DownloadTimeout` apply. In a file configuration, set `ip_family` (`ipv4`,
+`ipv6`, or `both`), `download_timeout`, and `download_parallelism` in the
+repository block. After an idle timeout the download restarts on a new
+connection. Three timeouts on one file fail the job with the file and timeout
+in the error message. Use **Fortsetzen** to try again with the current settings.
+
+Open **Details** on a mirror job to see bytes transferred in the current run,
+the remaining package bytes, and every package file currently being downloaded.
+The package total becomes available after the mirror has read the indexes and
+checked existing files. Metadata and optional installer images are counted in
+transferred bytes and stay sequential.
+
+The registry screen uses the existing OCI store. It shows tags and manifests and
+can remove a specific tag while preserving the manifest and other tags. The
+CVE/OSV screen checks a package version against the selected local stand and
+supports configuring and refreshing OSV sources.
+
+Start the built-in server and run the frontend in another terminal.
+
+```sh
+repositorio --server daemon -- --listen http://127.0.0.1:3000
+```
+
+```sh
+cd admin
+npm ci
+REPOSITORIO_API_URL=http://127.0.0.1:3000 REPOSITORIO_COOKIE_SECURE=false npm run dev
+```
+
+Open `http://127.0.0.1:3001/admin` and sign in with the administrator account.
+The cookie defaults to Secure for HTTPS deployments. The override above is for
+local HTTP testing. The Next.js scripts bind to loopback. For a UI preview
+without a backend, run `REPOSITORIO_DEMO=1 npm run dev` with no API URL set.
+
+To run the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN`
+and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`.
+The tests create and clean up their own schema.
+
 ### Need help?
 
 If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.

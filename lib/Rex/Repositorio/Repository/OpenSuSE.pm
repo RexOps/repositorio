@@ -21,7 +21,7 @@ sub mirror {
   return unless $url;
   $url =~ s{/+\z}{};
   my $repo_dir = $self->app->get_repo_dir( repo => $self->repo->{name} );
-  my $lock = $self->_lock_rpm_mirror($repo_dir);
+  my $lock = $self->_lock_mirror_directory($repo_dir);
 
   return if $self->_mirror_rpmmd( $url, $repo_dir, \%option, missing_ok => 1, lock => $lock );
   $self->_mirror_yast( $url, $repo_dir, \%option );

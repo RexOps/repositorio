@@ -8,13 +8,14 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Rex::Repositorio;
+use Rex::Repositorio::Database;
 
 use common::sense;
 use Carp;
 use Config::General;
 use Log::Dispatch;
-use Data::Dumper;
 use Getopt::Long;
+use Try::Tiny;
 
 use lib '/usr/lib/rex/perl/share/perl5/vendor_perl';
 
@@ -28,7 +29,24 @@ GetOptions(
   "errata-json",
   "version=s", "arch=s",          "clonetag=s",    "force",
   "checksums", "loglevel=s",
+  "db-init",   "db-import",        "admin-create=s",
 );
+
+my @db_commands = grep { exists $cli{$_} } qw(db-init db-import admin-create);
+die "Use one database command at a time\n" if @db_commands > 1;
+
+if ($cli{'db-init'}) {
+  Rex::Repositorio::Database->connect_from_env->initialize;
+  print "Repositorio database initialized.\n";
+  exit 0;
+}
+
+if (exists $cli{'admin-create'}) {
+  my $db = Rex::Repositorio::Database->connect_from_env;
+  my $username = $db->create_admin($cli{'admin-create'}, _read_admin_password());
+  print "Administrator '$username' created.\n";
+  exit 0;
+}
 
 my @config_file_locations = (
   "./repositorio.conf", "/etc/rex/repositorio.conf",
@@ -54,6 +72,16 @@ my $conf_o = Config::General->new(
 
 my %conf   = $conf_o->getall;
 
+if ($cli{'db-import'}) {
+  my $count = Rex::Repositorio::Database->connect_from_env->import_repositories($conf{Repository} // {});
+  print "Imported $count repository definitions.\n";
+  exit 0;
+}
+
+if (!$cli{help} && length($ENV{REPOSITORIO_DB_DSN} // '')) {
+  $conf{Repository} = Rex::Repositorio::Database->connect_from_env->repositories;
+}
+
 my $log_file       = $conf{LogFile} || undef;
 my $log_file_level = $conf{LogFileLevel}    || 'info';
 my $screen_level   = $conf{ScreenLevel} || 'info';
@@ -65,11 +93,38 @@ my $logger = Log::Dispatch->new(outputs => $log_outputs);
 
 $logger->info("repositorio started.");
 $logger->debug("Logger initialized.");
-$logger->debug("Configuration Dump:");
-$logger->debug( Dumper( \%conf ) );
 
 my $app = Rex::Repositorio->new( config => \%conf, logger => $logger );
 $app->run(%cli);
+
+sub _read_admin_password {
+  binmode STDIN, ':encoding(UTF-8)';
+  my $password;
+  if (-t STDIN) {
+    require Term::ReadKey;
+    local $SIG{INT} = sub { die "Password entry interrupted\n" };
+    local $SIG{TERM} = $SIG{INT};
+    Term::ReadKey::ReadMode('noecho');
+    try {
+      print STDERR 'Password: ';
+      $password = <STDIN>;
+      print STDERR "\nRepeat password: ";
+      my $confirmation = <STDIN>;
+      die "Passwords do not match\n" unless defined $password && defined $confirmation && $password eq $confirmation;
+    } catch {
+      die $_;
+    } finally {
+      Term::ReadKey::ReadMode('restore');
+      print STDERR "\n";
+    };
+  }
+  else {
+    $password = <STDIN>;
+  }
+  die "No password read from stdin\n" unless defined $password;
+  $password =~ s/\r?\n\z//;
+  return $password;
+}
 
 __END__
 
@@ -123,6 +178,12 @@ create consistant installations of your server.
 =item --remove-file=file  remove a file from a repository (needs --repo)
 
 =item --list              list known repositories
+
+=item --db-init           initialize the PostgreSQL schema
+
+=item --db-import         import repository definitions from repositorio.conf into PostgreSQL
+
+=item --admin-create=NAME create an administrator and read its password from stdin
 
 =item --server            start a server for file delivery. (not available for all repository types)
 
