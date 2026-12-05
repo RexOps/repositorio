@@ -33,6 +33,14 @@ local $ENV{REPO_CONFIG} = encode_json({
   $yum->get_ok('/_repositorio/admin/repositories')->status_is(404);
 }
 
+{
+  local $ENV{REPO_NAME};
+  my $yum = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+  $yum->get_ok('/')->status_is(200)->content_like(qr{href="/head"});
+  $yum->get_ok('/head')->status_is(200)->content_like(qr{href="/head/yum"});
+  $yum->get_ok('/head/yum/example.rpm')->status_is(200)->content_is('example package');
+}
+
 for my $style ('TopDir', 'BottomDir') {
   my $dir = tempdir(CLEANUP => 1);
   make_path($style eq 'TopDir' ? ("$dir/head/apt", "$dir/release/apt")

@@ -130,8 +130,8 @@ sub parse_cli_option {
     );
   }
 
-  elsif ( exists $option{server} && exists $option{repo} ) {
-    $self->server( repo => $option{repo} );
+  elsif ( exists $option{server} && ( exists $option{repo} || length($ENV{REPOSITORIO_DB_DSN} // '') ) ) {
+    $self->server( exists $option{repo} ? ( repo => $option{repo} ) : () );
   }
 
   elsif ( exists $option{list} ) {
@@ -162,7 +162,8 @@ sub server {
     @_,
     {
       repo => {
-        type => SCALAR
+          type     => SCALAR,
+          optional => 1,
       },
     }
   );
@@ -171,9 +172,15 @@ sub server {
 
   # pass config to mojo app
   $ENV{'REPO_CONFIG'} = encode_json( $self->config );
-  $ENV{'REPO_NAME'}   = $option{repo};
+  my $server_type = 'Yum';
+  if (exists $option{repo}) {
+    $ENV{'REPO_NAME'} = $option{repo};
+    $server_type = $self->config->{Repository}->{ $option{repo} }->{type};
+  }
+  else {
+    delete $ENV{'REPO_NAME'};
+  }
   $ENV{'MOJO_MAX_MESSAGE_SIZE'} = 1024 * 1024 * 1024 * 1024; # set max_message_size astronomically high / TODO: make it configurable
-  my $server_type = $self->config->{Repository}->{ $option{repo} }->{type};
   if ( $server_type eq "Apt"
     || $server_type eq "OpenSuSE"
     || $server_type eq "Plain" )

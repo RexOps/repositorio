@@ -28,6 +28,32 @@ and package security. It runs on Node.js 22 or later. The Perl backend uses
 PostgreSQL for administrators, sessions, repository definitions, and the admin
 operation history.
 
+#### Start the development stack
+
+Run the stack from the project directory with devenv 2.
+
+```sh
+devenv up
+```
+
+This starts PostgreSQL, initializes or upgrades the local database, starts the
+Perl backend, and runs Next.js in development mode. Frontend dependencies are
+installed from `admin/package-lock.json` on the first run and when it changes.
+The frontend logs its URL, normally `http://127.0.0.1:3001/admin`. Both HTTP
+services use loopback and devenv picks free ports when their defaults are busy.
+
+While the stack is running, create an administrator once in a second terminal.
+
+```sh
+devenv shell -- perl bin/repositorio --admin-create=admin
+```
+
+The database persists under `.devenv/state/postgres/` and downloaded packages
+under `.devenv/state/repositorio/packages/`.
+Use Ctrl-C to stop the stack, or `devenv down` if started with `devenv up -d`.
+
+#### Start the services manually
+
 Create a PostgreSQL database and give the Repositorio role permission to create
 tables in its schema. Set the database connection in the Perl environment. For
 password authentication, provide `REPOSITORIO_DB_PASSWORD` through the process
@@ -79,11 +105,10 @@ can remove a specific tag while preserving the manifest and other tags. The
 CVE/OSV screen checks a package version against the selected local stand and
 supports configuring and refreshing OSV sources.
 
-Start the built-in server with a configured package repository name and run
-the frontend in another terminal.
+Start the built-in server and run the frontend in another terminal.
 
 ```sh
-repositorio --repo=your-package-repository --server daemon -- --listen http://127.0.0.1:3000
+repositorio --server daemon -- --listen http://127.0.0.1:3000
 ```
 
 ```sh

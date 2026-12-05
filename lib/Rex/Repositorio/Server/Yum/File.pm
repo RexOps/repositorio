@@ -112,6 +112,7 @@ sub serve {
 
 sub index {
   my ($self) = @_;
+  return $self->serve unless defined $ENV{REPO_NAME};
 
   my $repo_dir = File::Spec->rel2abs( $self->config->{RepositoryRoot} );
 
