@@ -84,6 +84,8 @@ export function MirrorDownloadFields({ settings }: { settings?: MirrorDownload }
     <Field label="Timeout ohne Daten (Sekunden)"><input name="downloadTimeout" type="number" min={1} max={86400}
       defaultValue={settings?.timeout ?? ""} placeholder={settings ? String(settings.defaultTimeout) : "Serverstandard"}
       className={inputClass} /></Field>
+    <Field label="Gleichzeitige Downloads"><input name="downloadParallelism" type="number" min={1} max={16}
+      defaultValue={settings?.parallelism ?? ""} placeholder="1" className={inputClass} /></Field>
   </div>;
 }
 

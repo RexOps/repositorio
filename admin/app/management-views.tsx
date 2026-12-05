@@ -117,8 +117,11 @@ export function MirrorJobView({ job }: { job: MirrorOperation }) {
   const { progress } = job;
   const remaining = progress?.remainingPackageBytes ?? null;
   const total = progress?.totalPackageBytes ?? null;
-  const file = progress?.file;
+  const files = progress?.files ?? [];
   const planning = active && (!progress || progress.phase === "metadata" || progress.phase === "planning");
+  const fileHeading = files.length > 1
+    ? (active ? "Aktuelle Dateien" : "Zuletzt aktive Dateien")
+    : (active ? "Aktuelle Datei" : "Zuletzt aktive Datei");
 
   return <>
     <AutoRefresh active={active} intervalMs={1500} />
@@ -161,11 +164,13 @@ export function MirrorJobView({ job }: { job: MirrorOperation }) {
           <progress aria-label="Fortschritt der Paketdownloads" className="block h-2 w-full accent-brand"
             max={total} value={Math.max(0, total - remaining)} />}
         <div className="border-t border-line pt-4">
-          <h3 className="text-sm font-medium">{active ? "Aktuelle Datei" : "Zuletzt aktive Datei"}</h3>
-          {file ? <>
-            <p className="mt-1 break-all font-mono text-sm">{file.path}</p>
-            <p className="mt-1 text-sm text-muted tabular-nums">{bytes(file.receivedBytes)}{file.totalBytes !== null && ` von ${bytes(file.totalBytes)}`}</p>
-          </> : <p className="mt-1 text-sm text-muted">{active ? "Gerade keine Übertragung." : "—"}</p>}
+          <h3 className="text-sm font-medium">{fileHeading}</h3>
+          {files.length ? <ul className="mt-2 space-y-3">
+            {files.map((file) => <li key={file.path}>
+              <p className="break-all font-mono text-sm">{file.path}</p>
+              <p className="mt-1 text-sm text-muted tabular-nums">{bytes(file.receivedBytes)}{file.totalBytes !== null && ` von ${bytes(file.totalBytes)}`}</p>
+            </li>)}
+          </ul> : <p className="mt-1 text-sm text-muted">{active ? "Gerade keine Übertragung." : "—"}</p>}
         </div>
       </div>
     </section>

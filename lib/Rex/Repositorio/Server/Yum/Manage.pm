@@ -78,7 +78,7 @@ sub update_mirror_download {
 
 sub _mirror_download_settings {
   my ($self, $data) = @_;
-  my ($family, $timeout) = map { $data->{$_} // '' } qw(ipFamily downloadTimeout);
+  my ($family, $timeout, $parallel) = map { $data->{$_} // '' } qw(ipFamily downloadTimeout downloadParallelism);
   if ($family !~ /\A(?:default|both|ipv4|ipv6)?\z/) {
     $self->_error(400, 'Wähle IPv4, IPv6, beide IP-Versionen oder den Serverstandard.');
     return;
@@ -87,9 +87,14 @@ sub _mirror_download_settings {
     $self->_error(400, 'Gib für das Timeout ganze Sekunden von 1 bis 86400 ein.');
     return;
   }
+  if ($parallel ne '' && $parallel !~ /\A(?:[1-9]|1[0-6])\z/) {
+    $self->_error(400, 'Gib für gleichzeitige Downloads eine ganze Zahl von 1 bis 16 ein.');
+    return;
+  }
   my %settings;
   $settings{ip_family} = $family if $family ne '' && $family ne 'default';
   $settings{download_timeout} = 0 + $timeout if $timeout ne '';
+  $settings{download_parallelism} = 0 + $parallel if $parallel ne '';
   return \%settings;
 }
 

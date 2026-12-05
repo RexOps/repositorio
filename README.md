@@ -95,19 +95,22 @@ reuses complete packages that match the upstream metadata and downloads the
 interrupted file again. The new repository metadata is published only after
 the required downloads succeed.
 
-Use **Download-Einstellungen** to choose IPv4, IPv6, or both for a mirror and
-to set its inactivity timeout in seconds. By default, both address families are
-available and the timeout is 120 seconds. Unless overridden on the mirror, the
-server settings `DownloadLocalAddress` and `DownloadTimeout` apply. In a file
-configuration, set `ip_family` (`ipv4`, `ipv6`, or `both`) and `download_timeout`
-in the repository block. After an idle timeout the download restarts on a new
+Use **Download-Einstellungen** to choose IPv4, IPv6, or both for a mirror, its
+inactivity timeout in seconds, and how many package files to download at once.
+Parallel downloads accept a whole number from 1 to 16 and default to 1. By
+default, both address families are available and the timeout is 120 seconds.
+Unless overridden on the mirror, the server settings `DownloadLocalAddress` and
+`DownloadTimeout` apply. In a file configuration, set `ip_family` (`ipv4`,
+`ipv6`, or `both`), `download_timeout`, and `download_parallelism` in the
+repository block. After an idle timeout the download restarts on a new
 connection. Three timeouts on one file fail the job with the file and timeout
 in the error message. Use **Fortsetzen** to try again with the current settings.
 
 Open **Details** on a mirror job to see bytes transferred in the current run,
-the remaining package bytes, and the active file. The package total becomes
-available after the mirror has read the indexes and checked existing files.
-Metadata and optional installer images are counted in transferred bytes.
+the remaining package bytes, and every package file currently being downloaded.
+The package total becomes available after the mirror has read the indexes and
+checked existing files. Metadata and optional installer images are counted in
+transferred bytes and stay sequential.
 
 The registry screen uses the existing OCI store. It shows tags and manifests and
 can remove a specific tag while preserving the manifest and other tags. The

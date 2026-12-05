@@ -86,6 +86,7 @@ sub _render_repositories {
         ipFamily => $repo->{ip_family} // 'default',
         timeout => defined $repo->{download_timeout} ? 0 + $repo->{download_timeout} : undef,
         defaultTimeout => 0 + ($config{DownloadTimeout} || Rex::Repositorio::Repository::Base::DEFAULT_DOWNLOAD_TIMEOUT),
+        parallelism => 0 + ($repo->{download_parallelism} // 1),
       };
     }
     push @rows, {

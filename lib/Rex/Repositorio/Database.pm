@@ -147,7 +147,7 @@ sub set_mirror_download_settings {
   my ($self, $name, $settings) = @_;
   return scalar $self->{dbh}->selectrow_array(q{
     UPDATE repositorio_repositories
-       SET settings = settings - 'ip_family' - 'download_timeout' || CAST(? AS jsonb)
+       SET settings = settings - 'ip_family' - 'download_timeout' - 'download_parallelism' || CAST(? AS jsonb)
      WHERE name = ? AND settings->>'type' IN ('Apt', 'Yum', 'OpenSuSE')
        AND coalesce(settings->>'url', '') <> ''
      RETURNING name

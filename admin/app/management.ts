@@ -16,7 +16,7 @@ export type MirrorOperation = Operation & {
     transferredBytes: number;
     remainingPackageBytes: number | null;
     totalPackageBytes: number | null;
-    file: { path: string; receivedBytes: number; totalBytes: number | null } | null;
+    files: { path: string; receivedBytes: number; totalBytes: number | null }[];
   } | null;
 };
 

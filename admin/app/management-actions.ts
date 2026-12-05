@@ -18,12 +18,12 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
   switch (action) {
     case "mirror":
       endpoint = "/mirrors";
-      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem", "sync", "ipFamily", "downloadTimeout"];
+      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem", "sync", "ipFamily", "downloadTimeout", "downloadParallelism"];
       message = "Mirror angelegt. Synchronisierung eingeplant.";
       break;
     case "mirrorDownload":
       endpoint = "/mirrors/download";
-      fields = ["repository", "ipFamily", "downloadTimeout"];
+      fields = ["repository", "ipFamily", "downloadTimeout", "downloadParallelism"];
       method = "PUT";
       message = "Download-Einstellungen gespeichert.";
       break;

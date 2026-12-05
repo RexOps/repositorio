@@ -48,14 +48,18 @@ sub package_done {
 
 sub begin_file {
   my ($self, $path, $size) = @_;
-  $self->{file} = { path => $path, receivedBytes => 0, totalBytes => $size };
-  $self->{package_size} = $self->{phase} eq 'packages' ? $size : undef;
+  my $files = $self->{files} //= {};
+  push @{$self->{file_order}}, $path unless $files->{$path};
+  $files->{$path} = {
+    path => $path, receivedBytes => 0, totalBytes => $size,
+    packageBytes => $self->{phase} eq 'packages' ? $size : undef,
+  };
   $self->flush;
 }
 
 sub receive {
-  my ($self, $bytes, $http_length) = @_;
-  my $file = $self->{file};
+  my ($self, $path, $bytes, $http_length) = @_;
+  my $file = $self->{files}{$path} or return;
   $file->{totalBytes} //= $http_length;
   $file->{receivedBytes} += $bytes;
   $self->{transferred_bytes} += $bytes;
@@ -63,9 +67,10 @@ sub receive {
 }
 
 sub finish_file {
-  my ($self) = @_;
-  delete $self->{file};
-  delete $self->{package_size};
+  my ($self, $path) = @_;
+  return unless $self->{files} && $self->{files}{$path};
+  delete $self->{files}{$path};
+  $self->{file_order} = [grep { $_ ne $path } @{$self->{file_order}}];
 }
 
 sub flush {
@@ -81,16 +86,20 @@ sub _publish {
   $self->{next_update} = $now + 1;
 
   my $remaining = $self->{unknown_packages} ? undef : $self->{remaining_packages};
-  if (defined $remaining && defined $self->{package_size} && $self->{file}) {
-    my $received = $self->{file}->{receivedBytes};
-    $remaining -= $received < $self->{package_size} ? $received : $self->{package_size};
+  my @files = map { $self->{files}{$_} } @{$self->{file_order} // []};
+  if (defined $remaining) {
+    for my $file (@files) {
+      next unless defined $file->{packageBytes};
+      my $received = $file->{receivedBytes};
+      $remaining -= $received < $file->{packageBytes} ? $received : $file->{packageBytes};
+    }
   }
   $self->{save}->({
     phase => $self->{phase},
     transferredBytes => $self->{transferred_bytes},
     remainingPackageBytes => $remaining,
     totalPackageBytes => $self->{total_packages},
-    file => $self->{file},
+    files => [map { {path => $_->{path}, receivedBytes => $_->{receivedBytes}, totalBytes => $_->{totalBytes}} } @files],
   });
 }
 

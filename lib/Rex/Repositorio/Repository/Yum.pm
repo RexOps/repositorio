@@ -137,13 +137,11 @@ sub _mirror_rpm_packages {
     $self->_each_rpm_package($primary, $option->{checksums}, @_);
   }, sub {
     my ($file, $entry) = @_;
-    my $downloaded = $self->_fetch_mirror_file(
-      "$url/$file", "$repo_dir/$file", entry => $entry, format => 'RPM',
+    return {
+      url => "$url/$file", destination => "$repo_dir/$file", entry => $entry, format => 'RPM',
       reuse => !$option->{force}, replacements => $replacements, missing_ok => $skip_missing,
-    );
-    $self->app->logger->warning("Skipping missing RPM package $url/$file due to DownloadSkip404")
-      unless $downloaded;
-    return $downloaded;
+      missing_message => "Skipping missing RPM package $url/$file due to DownloadSkip404",
+    };
   }, $option->{force});
 }
 

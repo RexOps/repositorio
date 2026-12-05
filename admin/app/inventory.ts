@@ -29,7 +29,8 @@ function isRepository(value: unknown): value is Repository {
     (download === undefined || (download !== null &&
       ["default", "both", "ipv4", "ipv6"].includes(download.ipFamily) &&
       (download.timeout === null || typeof download.timeout === "number") &&
-      typeof download.defaultTimeout === "number"));
+      typeof download.defaultTimeout === "number" &&
+      typeof download.parallelism === "number"));
 }
 
 export async function getInventory(token: string): Promise<Inventory> {

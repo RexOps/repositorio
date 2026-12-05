@@ -143,10 +143,10 @@ sub mirror {
       $self->_each_apt_package($_, $visit) for @package_indexes;
     }, sub {
       my ($file, $entry) = @_;
-      $self->_fetch_apt_file(
-        "$base_url/$file", "$repo_dir/$file", entry => $entry, reuse => !$option{force},
-        replacements => \%replacements,
-      );
+      return {
+        url => "$base_url/$file", destination => "$repo_dir/$file", entry => $entry, format => 'APT',
+        reuse => !$option{force}, replacements => \%replacements,
+      };
     }, $option{force});
   }
 

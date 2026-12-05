@@ -116,14 +116,36 @@ my $manifest_path = 'repodata/repomd.xml';
     my $progress = Rex::Repositorio::Repository::MirrorProgress->new(sub { $snapshot = shift });
     $progress->plan_packages(30, 0);
     $progress->begin_file('/first.rpm', 10);
-    $progress->receive(10, 10);
-    $progress->finish_file;
+    $progress->receive('/first.rpm', 10, 10);
+    $progress->finish_file('/first.rpm');
     $progress->package_done(10, 1);
 
     $progress->begin_file('/second.rpm', 20);
-    is_deeply($snapshot->{file}, {path => '/second.rpm', receivedBytes => 0, totalBytes => 20},
+    is_deeply($snapshot->{files}, [{path => '/second.rpm', receivedBytes => 0, totalBytes => 20}],
       'publishes the new file without waiting for its first bytes');
     is($snapshot->{remainingPackageBytes}, 20, 'includes completion of the previous file');
+    ok(!exists $snapshot->{files}[0]{packageBytes}, 'package byte budget stays internal');
+  };
+
+  subtest 'progress counts every package file still downloading' => sub {
+    local *Rex::Repositorio::Repository::MirrorProgress::clock_gettime = sub { 100 };
+    my $snapshot;
+    my $progress = Rex::Repositorio::Repository::MirrorProgress->new(sub { $snapshot = shift });
+    $progress->plan_packages(30, 0);
+    $progress->begin_file('/first.rpm', 10);
+    $progress->receive('/first.rpm', 4);
+    $progress->begin_file('/second.rpm', 20);
+    $progress->receive('/second.rpm', 6);
+    $progress->flush;
+    is($snapshot->{remainingPackageBytes}, 20, 'remaining bytes subtract both partial downloads');
+    is_deeply($snapshot->{files}, [
+      {path => '/first.rpm', receivedBytes => 4, totalBytes => 10},
+      {path => '/second.rpm', receivedBytes => 6, totalBytes => 20},
+    ], 'lists every file downloading at once');
+    $progress->begin_file('/first.rpm', 10);
+    is_deeply([map { $_->{path} } @{ $snapshot->{files} }], ['/first.rpm', '/second.rpm'],
+      'retrying a file keeps a single entry');
+    is($snapshot->{files}[0]{receivedBytes}, 0, 'a retry starts that file at zero bytes');
   };
 
   subtest 'OpenSuSE uses root RPM-MD and SHA512' => sub {

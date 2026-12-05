@@ -91,16 +91,21 @@ my $download_settings = "$admin_path/mirrors/download";
 $app->put_ok($download_settings => json => {repository => 'extra', ipFamily => 'ipv6'})->status_is(401);
 $app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'invalid'})->status_is(400);
 $app->put_ok($download_settings => $headers => json => {repository => 'extra', downloadTimeout => -1})->status_is(400);
-$app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'ipv6', downloadTimeout => 60})
-  ->status_is(200);
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', downloadParallelism => 0})->status_is(400);
+$app->put_ok($download_settings => $headers => json => {repository => 'extra', downloadParallelism => 17})->status_is(400);
+$app->put_ok($download_settings => $headers => json => {
+  repository => 'extra', ipFamily => 'ipv6', downloadTimeout => 60, downloadParallelism => 4,
+})->status_is(200);
 $app->get_ok($inventory_path => $headers)->status_is(200)
-  ->json_is('/repositories/1/download/ipFamily', 'ipv6')->json_is('/repositories/1/download/timeout', 60);
+  ->json_is('/repositories/1/download/ipFamily', 'ipv6')->json_is('/repositories/1/download/timeout', 60)
+  ->json_is('/repositories/1/download/parallelism', 4);
 is($db->repositories->{extra}->{url}, 'https://packages.example.invalid/', 'editing download settings keeps the upstream URL');
-$app->put_ok($download_settings => $headers => json => {repository => 'extra', ipFamily => 'default', downloadTimeout => ''})
-  ->status_is(200);
+$app->put_ok($download_settings => $headers => json => {
+  repository => 'extra', ipFamily => 'default', downloadTimeout => '', downloadParallelism => '',
+})->status_is(200);
 $app->get_ok($inventory_path => $headers)->status_is(200)
   ->json_is('/repositories/1/download/ipFamily', 'default')->json_is('/repositories/1/download/timeout', undef)
-  ->json_is('/repositories/1/download/defaultTimeout', 120);
+  ->json_is('/repositories/1/download/defaultTimeout', 120)->json_is('/repositories/1/download/parallelism', 1);
 
 open my $package, '>', "$root/head/apt/package.deb" or die $!;
 print {$package} 'fixture package';
@@ -182,22 +187,23 @@ my $sync_id = $app->tx->res->json->{id};
 ok($wait_for_job->($sync_id, sub { shift->{state} eq 'running' && $slow_requests }), 'new mirror sync starts downloading automatically');
 $app->get_ok("$operations/$sync_id")->status_is(401);
 my $live;
+my $live_file;
 for (1 .. 100) {
   $live = $app->ua->get("$operations/$sync_id" => $headers)->result->json;
-  last if ($live->{progress}->{file}->{path} // '') eq '/resume/pool/slow.deb'
-    && $live->{progress}->{file}->{receivedBytes};
+  ($live_file) = grep { ($_->{path} // '') eq '/resume/pool/slow.deb' } @{ $live->{progress}->{files} // [] };
+  last if $live_file && $live_file->{receivedBytes};
   sleep(0.05);
 }
 is($live->{state}, 'running', 'job details report a live operation');
 my $progress = $live->{progress};
 is($progress->{phase}, 'packages', 'details identify the package download phase');
-is($progress->{file}->{path}, '/resume/pool/slow.deb', 'details identify the file being downloaded');
-cmp_ok($progress->{file}->{receivedBytes}, '>', 0, 'details count bytes from live chunks');
-is($progress->{file}->{totalBytes}, length($long_payload), 'details use the package index size for a chunked response');
+is($live_file->{path}, '/resume/pool/slow.deb', 'details identify the file being downloaded');
+cmp_ok($live_file->{receivedBytes}, '>', 0, 'details count bytes from live chunks');
+is($live_file->{totalBytes}, length($long_payload), 'details use the package index size for a chunked response');
 is($progress->{totalPackageBytes}, length($payload) + length($long_payload), 'package plan counts both missing files');
-is($progress->{remainingPackageBytes}, length($long_payload) - $progress->{file}->{receivedBytes},
+is($progress->{remainingPackageBytes}, length($long_payload) - $live_file->{receivedBytes},
   'remaining bytes subtract completed packages and the current transfer');
-cmp_ok($progress->{transferredBytes}, '>', length($payload) + $progress->{file}->{receivedBytes},
+cmp_ok($progress->{transferredBytes}, '>', length($payload) + $live_file->{receivedBytes},
   'transferred bytes include repository metadata');
 
 my $control = "$operations/control";
@@ -207,7 +213,7 @@ $app->post_ok($control => $headers => json => {id => $sync_id, command => 'cance
   ->status_is(202)->json_is('/state', 'cancelling');
 is(($wait_for_job->($sync_id, $finished) // {})->{state}, 'cancelled', 'active download was cancelled');
 $app->get_ok("$operations/$sync_id" => $headers)->status_is(200)
-  ->json_is('/progress/file/path', '/resume/pool/slow.deb');
+  ->json_is('/progress/files/0/path', '/resume/pool/slow.deb');
 ok(-f "$root/head/resumable/pool/example.deb", 'the completed package was kept');
 ok(!-e "$root/head/resumable/pool/slow.deb" && !-e "$root/head/resumable/dists/stable/Release",
   'neither the interrupted package nor the new Release was published');
@@ -223,7 +229,7 @@ $app->post_ok($control => $headers => json => {id => $sync_id, command => 'resum
 is(($wait_for_job->($resumed_id, $finished) // {})->{state}, 'succeeded', 'resumed sync completed');
 $app->get_ok("$operations/$resumed_id" => $headers)->status_is(200)
   ->json_is('/progress/totalPackageBytes', length($long_payload))
-  ->json_is('/progress/remainingPackageBytes', 0)->json_is('/progress/file', undef);
+  ->json_is('/progress/remainingPackageBytes', 0)->json_is('/progress/files', []);
 is($complete_requests, 1, 'resuming did not request the completed package again');
 is($slow_requests, 2, 'resuming retried the interrupted package');
 is(-s "$root/head/resumable/pool/slow.deb", length($long_payload), 'resumed package was published in full');
@@ -261,7 +267,7 @@ is($timed_out_requests, 3, 'retried the same package exactly three times, even a
 $app->get_ok("$operations/$timeout_job" => $headers)->status_is(200)
   ->json_is('/latest', \1)
   ->json_like('/message', qr{Download-Timeout bei /timeout/pool/slow\.deb.*3 Versuchen.*eine Sekunde})
-  ->json_is('/progress/file/path', '/timeout/pool/slow.deb');
+  ->json_is('/progress/files/0/path', '/timeout/pool/slow.deb');
 ok(-f "$root/head/timeout/pool/example.deb", 'the timeout preserves complete packages');
 ok(!-e "$root/head/timeout/pool/slow.deb" && !glob("$root/head/timeout/pool/.download-*"),
   'the incomplete package and its temporary file were discarded');
@@ -275,6 +281,67 @@ is($timed_out_requests, 4, 'only one new request was needed to complete the time
 is($timeout_example_requests, 1, 'resuming after a timeout does not fetch complete packages again');
 is(-s "$root/head/timeout/pool/slow.deb", length($long_payload), 'the resumed package was published in full');
 $app->get_ok("$operations/$timeout_job" => $headers)->status_is(200)->json_is('/latest', \0);
+
+my $parallel_a = 'a' x 1500;
+my $parallel_b = 'b' x 1800;
+my $parallel_index = "Package: alpha\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/a.deb\n"
+  . 'Size: ' . length($parallel_a) . "\nSHA256: " . sha256_hex($parallel_a) . "\n\n"
+  . "Package: beta\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/b.deb\n"
+  . 'Size: ' . length($parallel_b) . "\nSHA256: " . sha256_hex($parallel_b) . "\n";
+my $parallel_release = "Suite: stable\nSHA256:\n " . sha256_hex($parallel_index)
+  . ' ' . length($parallel_index) . " main/binary-amd64/Packages\n";
+my $trickle = sub {
+  my ($c, $payload) = @_;
+  $c->render_later;
+  $c->write_chunk(substr($payload, 0, 1));
+  my $sent = 1;
+  my $timer = Mojo::IOLoop->recurring(0.2 => sub {
+    return $c->finish if $sent >= length($payload);
+    $c->write_chunk(substr($payload, $sent, 1));
+    $sent++;
+  });
+  $c->on(finish => sub { Mojo::IOLoop->remove($timer) });
+};
+$upstream->app->routes->get('/parallel/dists/stable/Release')->to(cb => sub { shift->render(data => $parallel_release) });
+$upstream->app->routes->get('/parallel/dists/stable/main/binary-amd64/Packages')->to(cb => sub {
+  shift->render(data => $parallel_index);
+});
+$upstream->app->routes->get('/parallel/pool/a.deb')->to(cb => sub { $trickle->(shift, $parallel_a) });
+$upstream->app->routes->get('/parallel/pool/b.deb')->to(cb => sub { $trickle->(shift, $parallel_b) });
+my $parallel_url = $upstream->ua->server->url->clone->path('/parallel')->to_string;
+$app->post_ok("$admin_path/mirrors" => $headers => json => {
+  name => 'parallel', type => 'Apt', url => $parallel_url, arch => 'amd64', dist => 'stable', component => 'main',
+  downloadParallelism => 2, sync => 1,
+})->status_is(201)->json_has('/id');
+my $parallel_id = $app->tx->res->json->{id};
+my ($parallel_live, %parallel_files);
+for (1 .. 100) {
+  $parallel_live = $app->ua->get("$operations/$parallel_id" => $headers)->result->json;
+  %parallel_files = map { $_->{path} => $_ } @{ $parallel_live->{progress}->{files} // [] };
+  my ($alpha, $beta) = @parallel_files{'/parallel/pool/a.deb', '/parallel/pool/b.deb'};
+  last if $alpha && $beta && $alpha->{receivedBytes} && $beta->{receivedBytes};
+  sleep(0.05);
+}
+is($parallel_live->{state}, 'running', 'parallel downloads stay in progress');
+my ($alpha, $beta) = @parallel_files{'/parallel/pool/a.deb', '/parallel/pool/b.deb'};
+ok($alpha && $beta, 'details list both files downloading at once') or diag explain $parallel_live->{progress};
+if ($alpha && $beta) {
+  cmp_ok($alpha->{receivedBytes}, '>', 0, 'first parallel file reports received bytes');
+  cmp_ok($beta->{receivedBytes}, '>', 0, 'second parallel file reports received bytes');
+  is($alpha->{totalBytes}, length($parallel_a), 'first parallel file uses its package size');
+  is($beta->{totalBytes}, length($parallel_b), 'second parallel file uses its package size');
+  my $parallel_received = $alpha->{receivedBytes} + $beta->{receivedBytes};
+  is($parallel_live->{progress}->{totalPackageBytes}, length($parallel_a) + length($parallel_b),
+    'parallel plan counts both packages');
+  is($parallel_live->{progress}->{remainingPackageBytes}, length($parallel_a) + length($parallel_b) - $parallel_received,
+    'remaining bytes subtract every in-flight package');
+}
+$app->post_ok($control => $headers => json => {id => $parallel_id, command => 'cancel'})
+  ->status_is(202)->json_is('/state', 'cancelling');
+is(($wait_for_job->($parallel_id, $finished) // {})->{state}, 'cancelled', 'parallel download was cancelled');
+ok(!-e "$root/head/parallel/pool/a.deb" && !-e "$root/head/parallel/pool/b.deb"
+  && !-e "$root/head/parallel/dists/stable/Release", 'cancelled parallel sync published nothing');
+ok(!glob("$root/head/parallel/pool/.download-*"), 'cancelled parallel sync removed both temporary files');
 
 my $queued_id = $db->queue_operation('resumable', 'mirror');
 $app->post_ok($control => $headers => json => {id => $queued_id, command => 'cancel'})

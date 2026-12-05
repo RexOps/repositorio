@@ -2,6 +2,7 @@ export type MirrorDownload = {
   ipFamily: "default" | "both" | "ipv4" | "ipv6";
   timeout: number | null;
   defaultTimeout: number;
+  parallelism: number;
 };
 
 export type Repository = {
