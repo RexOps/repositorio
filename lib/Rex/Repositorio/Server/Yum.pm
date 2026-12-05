@@ -43,6 +43,13 @@ sub startup {
     if ($database) {
       $admin->post('/session')->to('admin#login');
       $admin->delete('/session')->to('admin#logout');
+      $admin->post('/mirrors')->to('manage#add_mirror');
+      $admin->get('/operations')->to('manage#operations');
+      $admin->post('/operations')->to('manage#start_operation');
+      $admin->get('/registry')->to('manage#registry');
+      $admin->delete('/registry/tag')->to('manage#delete_registry_tag');
+      $admin->get('/security')->to('manage#security');
+      $admin->put('/security/source')->to('manage#update_security_source');
     }
   }
   $r->get('/')->to('file#index');

@@ -42,21 +42,20 @@ sub repositories {
   return $self->_unauthorized unless defined $candidate;
 
   if (length($ENV{REPOSITORIO_DB_DSN} // '')) {
-    return $self->_with_database(sub {
-      my $username = shift->session_user($candidate);
-      return $self->_unauthorized unless defined $username;
-      return $self->_render_repositories($username);
+    return $self->_with_session(sub {
+      my ($db, $username) = @_;
+      return $self->_render_repositories($self->_database_config($db), $username);
     });
   }
 
   my $token = $ENV{REPOSITORIO_ADMIN_TOKEN} // '';
   return $self->_unauthorized unless length $token && secure_compare($candidate, $token);
-  return $self->_render_repositories;
+  return $self->_render_repositories({TagStyle => 'TopDir', %{ $self->config }});
 }
 
 sub _render_repositories {
-  my ($self, $username) = @_;
-  my %config = (TagStyle => 'TopDir', %{ $self->config });
+  my ($self, $config, $username) = @_;
+  my %config = %$config;
   my $repos = $config{Repository} // {};
   my $app = Rex::Repositorio->new(config => \%config, logger => $self->app->log);
   my $top_dir = $config{TagStyle} eq 'TopDir';
@@ -95,6 +94,23 @@ sub _render_repositories {
   my %payload = (repositories => \@rows);
   $payload{username} = $username if defined $username;
   return $self->render(json => \%payload);
+}
+
+sub _database_config {
+  my ($self, $db) = @_;
+  return {TagStyle => 'TopDir', %{ $self->config }, Repository => $db->repositories};
+}
+
+sub _with_session {
+  my ($self, $callback) = @_;
+  my ($token) = ($self->req->headers->authorization // '') =~ /\ABearer ([0-9a-f]{64})\z/iaa;
+  return $self->_unauthorized unless defined $token;
+  return $self->_with_database(sub {
+    my ($db) = @_;
+    my $username = $db->session_user($token);
+    return $self->_unauthorized unless defined $username;
+    return $callback->($db, $username);
+  });
 }
 
 sub _unauthorized {

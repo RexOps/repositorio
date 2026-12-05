@@ -56,6 +56,24 @@ sub initialize {
       CREATE INDEX IF NOT EXISTS repositorio_sessions_expiry
         ON repositorio_sessions (expires_at)
     });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_operations (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        repository text NOT NULL,
+        kind text NOT NULL,
+        state text NOT NULL DEFAULT 'queued',
+        message text,
+        bytes bigint,
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finished_at timestamptz,
+        worker_pid integer,
+        worker_start timestamptz
+      )
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_operations_repository
+        ON repositorio_operations (repository, id DESC)
+    });
     return 1;
   });
 }
@@ -85,6 +103,106 @@ sub import_repositories {
     }
     return scalar keys %$repositories;
   });
+}
+
+sub create_repository {
+  my ($self, $name, $settings) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    INSERT INTO repositorio_repositories (name, settings) VALUES (?, CAST(? AS jsonb))
+    ON CONFLICT (name) DO NOTHING RETURNING name
+  }, undef, $name, JSON::XS->new->encode($settings));
+}
+
+sub set_errata_source {
+  my ($self, $name, $mode, $ecosystem) = @_;
+  my %source;
+  $source{errata} = $mode if length $mode;
+  $source{errata_ecosystem} = $ecosystem if $mode eq 'osv';
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_repositories SET settings = (
+      CASE WHEN settings->>'errata_ecosystem' IS DISTINCT FROM CAST(? AS text)
+           THEN settings - 'errata_archive' ELSE settings END
+      ) - 'errata' - 'errata_ecosystem' || CAST(? AS jsonb)
+     WHERE name = ? RETURNING name
+  }, undef, $mode eq 'osv' ? $ecosystem : undef, JSON::XS->new->encode(\%source), $name);
+}
+
+sub queue_operation {
+  my ($self, $name, $kind) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    INSERT INTO repositorio_operations (repository, kind) VALUES (?, ?) RETURNING id::text
+  }, undef, $name, $kind);
+}
+
+sub fail_operation {
+  my ($self, $id, $message) = @_;
+  $self->{dbh}->do(q{
+    UPDATE repositorio_operations SET state = 'failed', message = ?, finished_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND state IN ('queued', 'running')
+  }, undef, $message, $id);
+}
+
+sub run_operation {
+  my ($self, $id, $name, $work) = @_;
+  my $dbh = $self->{dbh};
+  my ($locked) = $dbh->selectrow_array(q{
+    SELECT CASE WHEN pg_try_advisory_lock(735980, hashtext(?)) THEN 1 ELSE 0 END
+  }, undef, $name);
+  return $self->fail_operation($id, 'Für dieses Repository läuft bereits ein Auftrag.') unless $locked;
+
+  try {
+    $dbh->do(q{
+      UPDATE repositorio_operations
+         SET state = 'failed', message = 'Auftrag unterbrochen.', finished_at = CURRENT_TIMESTAMP
+       WHERE repository = ? AND state = 'running'
+    }, undef, $name);
+    $dbh->do(q{
+      UPDATE repositorio_operations SET state = 'running', worker_pid = pg_backend_pid(),
+        worker_start = (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
+       WHERE id = ?
+    }, undef, $id);
+    my $bytes = $work->();
+    $dbh->do(q{
+      UPDATE repositorio_operations SET state = 'succeeded', bytes = ?, finished_at = CURRENT_TIMESTAMP
+       WHERE id = ?
+    }, undef, $bytes, $id);
+  } catch {
+    my $error = $_;
+    $self->fail_operation($id, 'Der Auftrag ist fehlgeschlagen. Details stehen im Serverprotokoll.');
+    die $error;
+  } finally {
+    $dbh->selectrow_array('SELECT pg_advisory_unlock(735980, hashtext(?))', undef, $name);
+  };
+}
+
+sub operations {
+  my ($self) = @_;
+  my $dbh = $self->{dbh};
+  my $recent = $dbh->selectall_arrayref(q{
+    SELECT id::text, repository, kind,
+      CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
+        OR (state = 'running' AND NOT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND backend_start = worker_start
+        )) THEN 'interrupted' ELSE state END AS state,
+      message, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"
+    FROM repositorio_operations ORDER BY id DESC LIMIT 50
+  }, {Slice => {}});
+  my $daily = $dbh->selectall_arrayref(q{
+    SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day,
+      count(*) FILTER (WHERE state = 'succeeded')::int AS succeeded,
+      count(*) FILTER (WHERE state = 'failed')::int AS failed
+    FROM repositorio_operations
+    WHERE kind = 'mirror' AND state IN ('succeeded', 'failed')
+      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+    GROUP BY 1 ORDER BY 1
+  }, {Slice => {}});
+  my $storage = $dbh->selectall_arrayref(q{
+    SELECT DISTINCT ON (repository) repository, bytes::text,
+      to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "measuredAt"
+    FROM repositorio_operations WHERE kind = 'storage' AND state = 'succeeded'
+    ORDER BY repository, id DESC
+  }, {Slice => {}});
+  return {recent => $recent, daily => $daily, storage => $storage};
 }
 
 sub create_admin {

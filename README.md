@@ -22,10 +22,11 @@ the test suite.
 
 ### Admin UI
 
-The Next.js app in `admin/` provides a signed-in, read-only repository
-inventory with search, filters, and local snapshot tags. It runs on Node.js 22
-or later. The Perl backend uses PostgreSQL for administrators, sessions, and
-repository definitions.
+The Next.js app in `admin/` provides a signed-in repository inventory
+and admin screens for mirrors and snapshots, statistics, Docker/OCI registries,
+and package security. It runs on Node.js 22 or later. The Perl backend uses
+PostgreSQL for administrators, sessions, repository definitions, and the admin
+operation history.
 
 Create a PostgreSQL database and give the Repositorio role permission to create
 tables in its schema. Set the database connection in the Perl environment. For
@@ -53,6 +54,18 @@ The administrator command prompts for a password and asks for confirmation on
 an interactive terminal. For provisioning via a pipe, it reads one line from
 standard input. Passwords are hashed with Argon2id. Sessions expire after eight
 hours and are revoked when the user signs out.
+
+Run `repositorio --db-init` again when upgrading an existing admin database
+so the operation history table is created. Mirror syncs, snapshot creation and
+removal, storage measurements, and OSV imports run in subprocesses of the Perl
+server. Their status is shown in the admin UI. The statistics cover mirror runs
+started from the admin UI. Storage is measured on request and counts shared
+hardlinks once per repository.
+
+The registry screen uses the existing OCI store. It shows tags and manifests and
+can remove a specific tag while preserving the manifest and other tags. The
+CVE/OSV screen checks a package version against the selected local stand and
+supports configuring and refreshing OSV sources.
 
 Start the built-in server with a configured package repository name and run
 the frontend in another terminal.

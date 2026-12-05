@@ -16,7 +16,9 @@ export async function sessionToken() {
   return token && sessionPattern.test(token) ? token : undefined;
 }
 
-export function requestAdmin(path: "/repositories" | "/session", init?: RequestInit, token?: string) {
+export type AdminEndpoint = "/repositories" | "/session" | "/mirrors" | "/operations" | "/registry" | "/registry/tag" | "/security" | "/security/source";
+
+export function requestAdmin(path: AdminEndpoint, init?: RequestInit, token?: string, query?: URLSearchParams) {
   const origin = adminOrigin();
   if (!origin) throw new Error("Repositorio API origin is unavailable");
 
@@ -24,7 +26,9 @@ export function requestAdmin(path: "/repositories" | "/session", init?: RequestI
   headers.set("Accept", "application/json");
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  return fetch(new URL(`/_repositorio/admin${path}`, origin), {
+  const url = new URL(`/_repositorio/admin${path}`, origin);
+  if (query) url.search = query.toString();
+  return fetch(url, {
     ...init,
     headers,
     cache: "no-store",

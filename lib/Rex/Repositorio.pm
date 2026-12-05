@@ -450,13 +450,13 @@ sub tag {
       if ( -d $srcfile ) {
         push @dirs, $srcfile;
         $self->logger->debug("Creating directory: $dstfile");
-        mkdir $dstfile;
+        mkdir $dstfile or die "Cannot create snapshot directory $dstfile: $!\n";
         next;
       }
 
       $self->logger->debug(
         "Linking (hard): $srcfile -> $dstfile");
-      link $srcfile, $dstfile;
+      link $srcfile, $dstfile or die "Cannot link snapshot file $dstfile: $!\n";
     }
     closedir $dh;
   }

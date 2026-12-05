@@ -1,55 +1,16 @@
 "use client";
 
 import {
-  AlertCircle, ArrowDown, ArrowUp, BarChart3, CheckCircle2, ChevronDown,
-  ChevronRight, Container, Folder, Layers3, RefreshCw, Search, Shield,
+  AlertCircle, ArrowDown, ArrowUp, CheckCircle2, ChevronDown, RefreshCw, Search,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useState, useTransition } from "react";
-import { LogoutButton } from "./login-form";
 import { formatName, type Repository } from "./repositories";
-
-const navigation = [
-  { label: "Repositories", icon: Folder },
-  { label: "Mirror & Snapshots", icon: Layers3 },
-  { label: "Statistiken", icon: BarChart3 },
-  { label: "Container-Registry", icon: Container },
-  { label: "CVE / OSV", icon: Shield },
-];
 
 const selectClass = "h-10 w-full appearance-none rounded-md border border-line bg-white py-2 pl-3 pr-9 text-sm text-ink";
 const surface = "rounded-lg border border-line bg-white";
 const number = new Intl.NumberFormat("de-DE");
-
-function Sidebar() {
-  return (
-    <aside className="bg-forest px-4 py-5 text-white lg:sticky lg:top-0 lg:h-screen">
-      <a href="/admin" className="mb-6 flex w-fit items-center gap-3 rounded-sm px-1 lg:mb-8">
-        <span className="grid size-10 place-items-center rounded-lg bg-brand">
-          <Layers3 size={22} aria-hidden="true" />
-        </span>
-        <span>
-          <span className="block text-lg leading-tight font-semibold tracking-tight">Repositorio</span>
-          <span className="text-xs text-[#b8cdb8]">Administration</span>
-        </span>
-      </a>
-      <nav aria-label="Administration" className="flex flex-wrap gap-1 lg:flex-col">
-        {navigation.map(({ label, icon: Icon }, index) => {
-          const item = "flex items-center gap-2.5 rounded-md px-2.5 py-2.5 text-sm";
-          return index === 0 ? (
-            <a key={label} href="/admin" aria-current="page" className={`${item} bg-[#24432a] font-medium`}>
-              <Icon size={17} aria-hidden="true" /> {label}
-            </a>
-          ) : (
-            <span key={label} aria-disabled="true" title="In Vorbereitung" className={`${item} text-[#b0c1b1]`}>
-              <Icon size={17} aria-hidden="true" /> {label}
-            </span>
-          );
-        })}
-      </nav>
-    </aside>
-  );
-}
 
 function RepositoryStatus({ ready }: { ready: boolean }) {
   const Icon = ready ? CheckCircle2 : AlertCircle;
@@ -99,14 +60,15 @@ function Detail({ repository }: { repository: Repository }) {
           ))}
         </ul>
       ) : <p className="mt-2 text-sm text-muted">Keine lokalen Snapshots vorhanden.</p>}
+      <Link href={{ pathname: "/mirror", query: { repository: repository.name } }}
+        className="mt-5 inline-block rounded-md border border-line px-3 py-2 text-sm font-medium text-brand-strong hover:bg-canvas">Repository verwalten</Link>
     </section>
   );
 }
 
-export function RepositoryOverview({ mode, repositories, username, error }: {
+export function RepositoryOverview({ mode, repositories, error }: {
   mode: "demo" | "live" | "unavailable";
   repositories: Repository[];
-  username?: string;
   error?: string;
 }) {
   const router = useRouter();
@@ -132,22 +94,7 @@ export function RepositoryOverview({ mode, repositories, username, error }: {
   const SortIcon = reverse ? ArrowDown : ArrowUp;
 
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[224px_minmax(0,1fr)]">
-      <Sidebar />
-      <div className="min-w-0">
-        <header className="flex min-h-15 flex-wrap items-center justify-between gap-3 border-b border-line bg-white px-5 py-3 lg:px-8">
-          <div className="flex items-center gap-2 text-sm text-muted">
-            <span>Repositorio</span><ChevronRight size={14} aria-hidden="true" /><span className="font-medium text-ink">Repositories</span>
-          </div>
-          {mode === "demo" && <span className="rounded-full bg-mint px-3 py-1 text-xs font-medium text-brand-strong">Beispieldaten</span>}
-          {username && (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm break-all text-muted">{username}</span>
-              <LogoutButton />
-            </div>
-          )}
-        </header>
-        <main className="mx-auto max-w-[1600px] px-5 py-7 lg:px-8 lg:py-8">
+    <>
           <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
             <h1 className="text-[28px] leading-tight font-bold tracking-tight">Repositories</h1>
             {mode !== "demo" && (
@@ -255,8 +202,6 @@ export function RepositoryOverview({ mode, repositories, username, error }: {
               </div>
             </>
           )}
-        </main>
-      </div>
-    </div>
+    </>
   );
 }
