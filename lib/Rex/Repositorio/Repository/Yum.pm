@@ -77,16 +77,19 @@ sub _mirror_rpmmd {
   }
 
   my %replacements;
+  my $progress = $self->mirror_progress;
   if ($download_packages) {
     $self->app->logger->notice("Downloading RPM packages from $url...");
     $self->_mirror_rpm_packages( $url, $repo_dir, "$stage/$primary->{file}", $option, \%replacements );
   }
   if ( ( $self->repo->{images} // '' ) eq 'true' ) {
+    $progress->phase('images') if $progress;
     $self->_mirror_rpm_images( $url, $repo_dir );
   }
 
   # Readers must see the old metadata until the new files have passed their checks.
   $self->_check_mirror_cancel(1);
+  $progress->phase('publishing') if $progress;
   for my $file ( sort keys %replacements ) {
     $self->_publish_mirror_file( "$replacements{$file}", $file );
   }
@@ -130,6 +133,22 @@ sub _read_repomd {
 sub _mirror_rpm_packages {
   my ( $self, $url, $repo_dir, $primary, $option, $replacements ) = @_;
   my $skip_missing = $self->app->config->{DownloadSkip404} // 0;
+  $self->_mirror_package_downloads($repo_dir, sub {
+    $self->_each_rpm_package($primary, $option->{checksums}, @_);
+  }, sub {
+    my ($file, $entry) = @_;
+    my $downloaded = $self->_fetch_mirror_file(
+      "$url/$file", "$repo_dir/$file", entry => $entry, format => 'RPM',
+      reuse => !$option->{force}, replacements => $replacements, missing_ok => $skip_missing,
+    );
+    $self->app->logger->warning("Skipping missing RPM package $url/$file due to DownloadSkip404")
+      unless $downloaded;
+    return $downloaded;
+  }, $option->{force});
+}
+
+sub _each_rpm_package {
+  my ($self, $primary, $checksums, $visit) = @_;
   my $input = _open_rpm_metadata($primary);
   my $reader = XML::LibXML::Reader->new( IO => $input, %xml_options )
     or confess "Cannot read RPM primary metadata $primary";
@@ -148,16 +167,11 @@ sub _mirror_rpm_packages {
     confess "Missing RPM package location in $primary" unless $location;
     my $file = $self->_mirror_relative_path( $location->getAttribute('href') );
     my %entry = ( size => $size ? _rpm_size( $size->getAttribute('package'), $file ) : undef );
-    if ( $option->{checksums} || !defined $entry{size} ) {
+    if ( $checksums || !defined $entry{size} ) {
       confess "Missing RPM package checksum for $file" unless $checksum;
       %entry = ( %entry, $self->_rpm_checksum( $checksum->getAttribute('type'), $checksum->textContent, $file ) );
     }
-    my $downloaded = $self->_fetch_mirror_file(
-      "$url/$file", "$repo_dir/$file", entry => \%entry, format => 'RPM',
-      reuse => !$option->{force}, replacements => $replacements, missing_ok => $skip_missing,
-    );
-    $self->app->logger->warning("Skipping missing RPM package $url/$file due to DownloadSkip404")
-      unless $downloaded;
+    $visit->($file, \%entry);
   }
   confess "Invalid RPM primary metadata $primary" if $status < 0;
   $reader->close;

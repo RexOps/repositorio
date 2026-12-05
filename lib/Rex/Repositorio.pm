@@ -360,6 +360,10 @@ sub mirror {
         type     => CODEREF,
         optional => 1,
       },
+      mirror_progress => {
+        type     => OBJECT,
+        optional => 1,
+      },
       force => {
         type     => BOOLEAN,
         optional => 1,
@@ -380,6 +384,7 @@ sub mirror {
       options => {
         app  => $self,
         mirror_cancel => $option{check_cancel},
+        mirror_progress => $option{mirror_progress},
         repo => {
           name => $repo,
           %{ $self->config->{Repository}->{$repo} },

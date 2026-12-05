@@ -8,6 +8,7 @@ use HTTP::Response;
 use IO::All;
 use Log::Dispatch;
 use Rex::Repositorio;
+use Rex::Repositorio::Repository::MirrorProgress;
 use Test::More;
 
 {
@@ -82,6 +83,31 @@ my $manifest_path = 'repodata/repomd.xml';
     delete $files{$package_url};
     like( run_mirror( 'yum', 'Yum' ), qr/failed and exhausted all retries/, 'a missing package fails by default' );
     is( run_mirror( 'yum', 'Yum', skip_missing => 1 ), '', 'honors DownloadSkip404 for packages' );
+  };
+
+  subtest 'RPM progress counts only packages still missing' => sub {
+    my $name = 'rpm-progress';
+    my $package = 'new RPM for progress testing';
+    my $primary = memGzip(primary_xml($package));
+    @files{"$base/$name/$manifest_path", "$base/$name/$primary_path", "$base/$name/$package_path"} = (
+      manifest_xml(1, ['primary', $primary_path, $primary, 'sha256']), $primary, $package,
+    );
+    my $app = Rex::Repositorio->new(logger => $logger, config => {
+      RepositoryRoot => $root, TagStyle => 'TopDir', DownloadRetryCount => 0,
+      Repository => {$name => {local => $name, type => 'Yum', url => "$base/$name"}},
+    });
+    my $snapshot;
+    my $progress = Rex::Repositorio::Repository::MirrorProgress->new(sub { $snapshot = shift });
+    $app->mirror(repo => $name, update_files => 1, mirror_progress => $progress);
+    is($snapshot->{totalPackageBytes}, length($package), 'RPM index reports the planned package bytes');
+    is($snapshot->{remainingPackageBytes}, 0, 'successful transfer finishes the plan');
+    is(contents($name, $package_path), $package, 'reporting still publishes the downloaded RPM');
+
+    $progress = Rex::Repositorio::Repository::MirrorProgress->new(sub { $snapshot = shift });
+    @requests = ();
+    $app->mirror(repo => $name, update_files => 1, mirror_progress => $progress);
+    is($snapshot->{totalPackageBytes}, 0, 'reused RPM is excluded from the plan');
+    ok(!grep($_ eq "$base/$name/$package_path", @requests), 'completed RPM was not fetched again');
   };
 
   subtest 'OpenSuSE uses root RPM-MD and SHA512' => sub {

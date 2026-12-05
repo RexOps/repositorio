@@ -1,10 +1,11 @@
 import { notFound } from "next/navigation";
+import Link from "next/link";
 import { adminOrigin, sessionToken } from "../admin-api";
 import { AdminFrame } from "../frame";
 import { demoRepositories, getInventory } from "../inventory";
 import { LoginForm } from "../login-form";
-import { fetchSection, type Activity, type Registry, type Security } from "../management";
-import { MirrorsView, RegistryView, SecurityView, StatisticsView, ViewError } from "../management-views";
+import { fetchSection, type Activity, type MirrorOperation, type Registry, type Security } from "../management";
+import { MirrorJobView, MirrorsView, RegistryView, SecurityView, StatisticsView, ViewError } from "../management-views";
 
 export const dynamic = "force-dynamic";
 const emptyActivity: Activity = { recent: [], mirrors: [], daily: [], storage: [] };
@@ -34,12 +35,24 @@ export default async function ManagementPage({ params, searchParams }: {
   const token = await sessionToken();
   if (!configured || !token) return <LoginForm configured={configured} />;
 
+  const jobId = section === "mirror" ? input.job : undefined;
+  if (jobId !== undefined && !/^[1-9][0-9]{0,18}$/.test(jobId)) notFound();
   // Read job state before its effects. A completed job must already be reflected in the view.
-  const activity = section === "registry" ? null : await fetchSection<Activity>("/operations", token);
+  const activity = section === "registry" || jobId ? null : await fetchSection<Activity>("/operations", token);
   const inventory = await getInventory(token);
   if (inventory.mode === "unauthorized") return <LoginForm configured expired />;
   if (inventory.mode === "unavailable") {
     return <AdminFrame section={section}><ViewError message={inventory.message} /></AdminFrame>;
+  }
+
+  if (jobId) {
+    const job = await fetchSection<MirrorOperation>(`/operations/${jobId}`, token);
+    return <AdminFrame section={section} username={inventory.username}>
+      {"data" in job ? <MirrorJobView job={job.data} /> : <>
+        <Link href="/mirror" className="mb-4 inline-block text-sm text-brand-strong hover:underline">Zurück zu Mirror &amp; Snapshots</Link>
+        <ViewError message={job.error} />
+      </>}
+    </AdminFrame>;
   }
 
   const query = new URLSearchParams();

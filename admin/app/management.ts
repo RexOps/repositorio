@@ -9,6 +9,16 @@ export type Operation = {
   createdAt: string;
 };
 
+export type MirrorOperation = Operation & {
+  progress: {
+    phase: "metadata" | "planning" | "packages" | "images" | "publishing";
+    transferredBytes: number;
+    remainingPackageBytes: number | null;
+    totalPackageBytes: number | null;
+    file: { path: string; receivedBytes: number; totalBytes: number | null } | null;
+  } | null;
+};
+
 export type Activity = {
   recent: Operation[];
   mirrors: Operation[];

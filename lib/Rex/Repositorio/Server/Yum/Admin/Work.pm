@@ -10,6 +10,8 @@ use File::Spec;
 use File::Temp;
 use Log::Dispatch;
 use Rex::Repositorio;
+use Rex::Repositorio::Repository::MirrorProgress;
+use Try::Tiny;
 
 # VERSION
 
@@ -31,11 +33,20 @@ sub snapshot_tags {
 }
 
 sub execute {
-  my ($class, $app, $job, $check_cancel) = @_;
+  my ($class, $app, $job, $check_cancel, $save_progress) = @_;
   my ($kind, $name, $tag, $source) = @{$job}{qw(kind repository tag source)};
 
   if ($kind eq 'mirror') {
-    $app->mirror(repo => $name, update_files => 1, check_cancel => $check_cancel);
+    my $progress = Rex::Repositorio::Repository::MirrorProgress->new($save_progress);
+    try {
+      $app->mirror(repo => $name, update_files => 1, check_cancel => $check_cancel, mirror_progress => $progress);
+    }
+    catch {
+      die $_;
+    }
+    finally {
+      $progress->flush;
+    };
   }
   elsif ($kind eq 'osv') {
     $app->update_errata(repo => $name);

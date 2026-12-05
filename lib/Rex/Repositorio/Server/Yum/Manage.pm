@@ -66,6 +66,18 @@ sub operations {
   return $self->_with_session(sub { $self->render(json => shift->operations) });
 }
 
+sub operation_details {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db) = @_;
+    my $id = $self->param('id');
+    return $self->_error(400, 'Ungültige Auftragsnummer.') unless _valid_operation_id($id);
+    my $job = $db->mirror_operation_details($id);
+    return $self->_error(404, 'Synchronisierung nicht gefunden.') unless $job;
+    return $self->render(json => $job);
+  });
+}
+
 sub start_operation {
   my ($self) = @_;
   return $self->_with_session(sub {
@@ -114,9 +126,7 @@ sub control_operation {
     my ($db) = @_;
     my ($id, $command) = @{$self->_json_body}{qw(id command)};
     return $self->_error(400, 'Ungültige Auftragsaktion.')
-      unless defined $id && $id =~ /\A[1-9][0-9]{0,18}\z/
-      && (length($id) < 19 || $id le '9223372036854775807')
-      && defined $command && $command =~ /\A(?:cancel|resume)\z/;
+      unless _valid_operation_id($id) && defined $command && $command =~ /\A(?:cancel|resume)\z/;
     my $name = $db->mirror_operation_repository($id);
     return $self->_error(404, 'Synchronisierung nicht gefunden.') unless defined $name;
     if ($command eq 'cancel') {
@@ -139,13 +149,21 @@ sub control_operation {
   });
 }
 
+sub _valid_operation_id {
+  my ($id) = @_;
+  return defined $id && $id =~ /\A[1-9][0-9]{0,18}\z/ && (length($id) < 19 || $id le '9223372036854775807');
+}
+
 sub _launch_operation {
   my ($self, $id, $app, $work) = @_;
   my $log = $self->app->log;
   Mojo::IOLoop::Subprocess->new->run(sub {
     my $worker_db = Rex::Repositorio::Database->connect_from_env;
     $worker_db->run_operation($id, $work->{repository}, sub {
-      Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, @_);
+      my ($check_cancel) = @_;
+      Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, $check_cancel, sub {
+        $worker_db->save_operation_progress($id, @_);
+      });
     });
     return 1;
   }, sub {

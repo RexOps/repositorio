@@ -16,7 +16,7 @@ export async function sessionToken() {
   return token && sessionPattern.test(token) ? token : undefined;
 }
 
-export type AdminEndpoint = "/repositories" | "/session" | "/mirrors" | "/operations" | "/operations/control" | "/registry" | "/registry/tag" | "/security" | "/security/source";
+export type AdminEndpoint = "/repositories" | "/session" | "/mirrors" | "/operations" | `/operations/${string}` | "/registry" | "/registry/tag" | "/security" | "/security/source";
 
 export function requestAdmin(path: AdminEndpoint, init?: RequestInit, token?: string, query?: URLSearchParams) {
   const origin = adminOrigin();

@@ -24,14 +24,17 @@ use Digest::SHA;
 use Digest::MD5;
 use Errno qw(EAGAIN EINTR EWOULDBLOCK);
 use Fcntl qw(LOCK_EX LOCK_NB);
+use JSON::XS qw(encode_json decode_json);
 use Rex::Repositorio::Errata;
 use Time::HiRes 'sleep';
+use URI;
 
 # VERSION
 
 has app  => ( is => 'ro' );
 has repo => ( is => 'ro' );
 has mirror_cancel => ( is => 'ro' );
+has mirror_progress => ( is => 'ro' );
 
 sub _check_mirror_cancel {
   my ($self, $force) = @_;
@@ -242,6 +245,10 @@ sub _download_binary_file {
         type     => BOOLEAN,
         optional => 1,
       },
+      expected_size => {
+        type     => SCALAR | UNDEF,
+        optional => 1,
+      },
     }
   );
 
@@ -285,10 +292,13 @@ sub _download_binary_file {
   my $retry_count = 0;
   my $max_retries = $self->app->config->{DownloadRetryCount} // 3;
   my $success;
+  my $progress = $self->mirror_progress;
+  my $remote_path = $progress ? URI->new($option{url})->path : undef;
 
   while (!$success && $retry_count <= $max_retries ) {
     my $t1 = time();
     $self->_check_mirror_cancel;
+    $progress->begin_file($remote_path, _known_file_size($option{expected_size})) if $progress;
     open my $fh, '>', $option{dest} or confess "Cannot open $option{dest}: $!";
     binmode $fh;
     my $resp = $self->ua->get(
@@ -297,6 +307,7 @@ sub _download_binary_file {
         my ( $data, $response, $protocol ) = @_;
         $self->_check_mirror_cancel;
         print {$fh} $data or die "Cannot write $option{dest}: $!\n";
+        $progress->receive(length($data), _known_file_size($response->header('Content-Length'))) if $progress;
       }
     );
     close $fh or confess "Cannot close $option{dest}: $!";
@@ -332,6 +343,43 @@ sub _download_binary_file {
     if ( exists $option{cb} && ref $option{cb} eq "CODE" );
 }
 
+sub _known_file_size {
+  my ($size) = @_;
+  return defined $size && $size =~ /\A[0-9]+\z/ ? 0 + $size : undef;
+}
+
+sub _mirror_package_downloads {
+  my ($self, $repo_dir, $each_package, $download, $force) = @_;
+  my $progress = $self->mirror_progress;
+  return $each_package->($download) unless $progress;
+
+  $progress->phase('planning');
+  # Store the pending transfers on disk so large RPM indexes can still be read as a stream.
+  my $plan = File::Temp->new;
+  binmode $plan;
+  my ($bytes, $unknown) = (0, 0);
+  my %scheduled;
+  $each_package->(sub {
+    my ($path, $entry) = @_;
+    $self->_check_mirror_cancel;
+    my $signature = join ':', map { $entry->{$_} // '' } qw(size algorithm checksum);
+    return if exists $scheduled{$path} && $scheduled{$path} eq $signature;
+    return if !$force && !exists($scheduled{$path}) && $self->_mirror_file_matches("$repo_dir/$path", $entry);
+    $scheduled{$path} = $signature;
+    my $size = _known_file_size($entry->{size});
+    defined $size ? ($bytes += $size) : ++$unknown;
+    print {$plan} encode_json([$path, $entry, $size]), "\n" or confess "Cannot write mirror download plan: $!";
+  });
+  seek($plan, 0, 0) or confess "Cannot rewind mirror download plan: $!";
+  $progress->plan_packages($bytes, $unknown);
+  while (my $line = <$plan>) {
+    my ($path, $entry, $size) = @{ decode_json($line) };
+    my $available = $download->($path, $entry);
+    $progress->package_done($size, $available);
+  }
+  close $plan or confess "Cannot close mirror download plan: $!";
+}
+
 sub _mirror_relative_path {
   my ( $self, $path ) = @_;
   $path =~ s{\A\./}{} if defined $path;
@@ -359,17 +407,22 @@ sub _fetch_mirror_file {
   close $temp or confess "Cannot close $temp: $!";
   $self->_download_binary_file(
     url => $url, dest => "$temp", force => 1, missing_ok => ( $option{missing_ok} // 0 ),
+    expected_size => $entry ? $entry->{size} : undef,
   );
+  my $progress = $self->mirror_progress;
   unless ( -f "$temp" ) {
+    $progress->finish_file if $progress;
     return 0 if $option{missing_ok};
     confess "Required $format file was not downloaded: $url";
   }
   confess "$format checksum or size mismatch for $url" if $entry && !$self->_mirror_file_matches( "$temp", $entry );
   if ( $replacements && -f $destination ) {
     $replacements->{$destination} = $temp;
-    return 1;
   }
-  $self->_publish_mirror_file( "$temp", $destination );
+  else {
+    $self->_publish_mirror_file( "$temp", $destination );
+  }
+  $progress->finish_file if $progress;
   return 1;
 }
 

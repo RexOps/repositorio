@@ -45,6 +45,7 @@ sub startup {
       $admin->delete('/session')->to('admin#logout');
       $admin->post('/mirrors')->to('manage#add_mirror');
       $admin->get('/operations')->to('manage#operations');
+      $admin->get('/operations/:id')->to('manage#operation_details');
       $admin->post('/operations')->to('manage#start_operation');
       $admin->post('/operations/control')->to('manage#control_operation');
       $admin->get('/registry')->to('manage#registry');

@@ -18,6 +18,8 @@ my $operation_state = q{
       SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND backend_start = worker_start
     )) THEN 'interrupted' ELSE state END
 };
+my $operation_fields = qq{id::text, repository, kind, $operation_state AS state, message,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
 
 sub connect_from_env {
   my ($class) = @_;
@@ -82,6 +84,7 @@ sub initialize {
       CREATE INDEX IF NOT EXISTS repositorio_operations_repository
         ON repositorio_operations (repository, id DESC)
     });
+    $dbh->do(q{ALTER TABLE repositorio_operations ADD COLUMN IF NOT EXISTS progress jsonb});
     return 1;
   });
 }
@@ -252,12 +255,10 @@ sub run_operation {
 sub operations {
   my ($self) = @_;
   my $dbh = $self->{dbh};
-  my $fields = qq{id::text, repository, kind, $operation_state AS state, message,
-    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
   my $recent = $dbh->selectall_arrayref(
-    "SELECT $fields FROM repositorio_operations ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
+    "SELECT $operation_fields FROM repositorio_operations ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
   my $mirrors = $dbh->selectall_arrayref(qq{
-    SELECT DISTINCT ON (repository) $fields FROM repositorio_operations
+    SELECT DISTINCT ON (repository) $operation_fields FROM repositorio_operations
     WHERE kind = 'mirror' ORDER BY repository, repositorio_operations.id DESC
   }, {Slice => {}});
   my $daily = $dbh->selectall_arrayref(q{
@@ -276,6 +277,23 @@ sub operations {
     ORDER BY repository, id DESC
   }, {Slice => {}});
   return {recent => $recent, mirrors => $mirrors, daily => $daily, storage => $storage};
+}
+
+sub mirror_operation_details {
+  my ($self, $id) = @_;
+  my $operation = $self->{dbh}->selectrow_hashref(qq{
+    SELECT $operation_fields, progress FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
+  }, undef, $id);
+  return unless $operation;
+  $operation->{progress} = JSON::XS->new->decode($operation->{progress}) if defined $operation->{progress};
+  return $operation;
+}
+
+sub save_operation_progress {
+  my ($self, $id, $progress) = @_;
+  $self->{dbh}->do(q{
+    UPDATE repositorio_operations SET progress = CAST(? AS jsonb) WHERE id = ? AND state IN ('running', 'cancelling')
+  }, undef, JSON::XS->new->encode($progress), $id);
 }
 
 sub create_admin {

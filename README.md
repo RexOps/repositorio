@@ -56,7 +56,7 @@ standard input. Passwords are hashed with Argon2id. Sessions expire after eight
 hours and are revoked when the user signs out.
 
 Run `repositorio --db-init` again when upgrading an existing admin database
-so the operation history table is created. Mirror syncs, snapshot creation and
+to apply the operation history and download progress schema. Mirror syncs, snapshot creation and
 removal, storage measurements, and OSV imports run in subprocesses of the Perl
 server. Their status is shown in the admin UI. The statistics cover mirror runs
 started from the admin UI. Storage is measured on request and counts shared
@@ -68,6 +68,11 @@ Cancellation takes effect at the next safe download checkpoint. Resuming
 reuses complete packages that match the upstream metadata and downloads the
 interrupted file again. The new repository metadata is published only after
 the required downloads succeed.
+
+Open **Details** on a mirror job to see bytes transferred in the current run,
+the remaining package bytes, and the active file. The package total becomes
+available after the mirror has read the indexes and checked existing files.
+Metadata and optional installer images are counted in transferred bytes.
 
 The registry screen uses the existing OCI store. It shows tags and manifests and
 can remove a specific tag while preserving the manifest and other tags. The

@@ -2,7 +2,7 @@ import { AlertCircle, Database, Folder, LoaderCircle, Plus, Shield } from "lucid
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ActionForm, AutoRefresh, CopyValue, Field, inputClass, MirrorFields, PackageCheck, SourceFields } from "./management-controls";
-import type { Activity, Operation, Registry, Security } from "./management";
+import type { Activity, MirrorOperation, Operation, Registry, Security } from "./management";
 import { formatName, type Repository } from "./repositories";
 
 const card = "min-w-0 rounded-lg border border-line bg-white";
@@ -18,12 +18,19 @@ const operationNames: Record<Operation["kind"], string> = {
   mirror: "Synchronisieren", snapshot: "Snapshot erstellen", delete_snapshot: "Snapshot entfernen",
   storage: "Speicher messen", osv: "OSV importieren",
 };
+const mirrorPhases: Record<NonNullable<MirrorOperation["progress"]>["phase"], string> = {
+  metadata: "Repository-Metadaten laden",
+  planning: "Paketlisten und vorhandene Dateien prüfen",
+  packages: "Pakete laden",
+  images: "Installationsdateien laden",
+  publishing: "Repository veröffentlichen",
+};
 
 function stamp(value: string) {
   return `${time.format(new Date(value))} UTC`;
 }
 
-function bytes(value: string) {
+function bytes(value: string | number) {
   const count = Number(value);
   if (count < 1024) return `${number.format(count)} B`;
   const exponent = Math.min(4, Math.floor(Math.log(count) / Math.log(1024)));
@@ -64,7 +71,7 @@ function JobStatus({ state }: { state: Operation["state"] }) {
   </Pill></span>;
 }
 
-function JobList({ jobs, refresh = true }: { jobs: Operation[]; refresh?: boolean }) {
+function JobList({ jobs, refresh = true, mirrorDetails = false }: { jobs: Operation[]; refresh?: boolean; mirrorDetails?: boolean }) {
   return <section className={card}>
     <div className="border-b border-line px-5 py-4"><h2 className="font-semibold">Letzte Aufträge</h2></div>
     <AutoRefresh active={refresh && jobs.some(({ state }) => isActive(state))} />
@@ -74,10 +81,16 @@ function JobList({ jobs, refresh = true }: { jobs: Operation[]; refresh?: boolea
         <span className="flex-1 font-mono text-xs break-all">{job.repository}</span>
         <span className="text-xs text-muted">{stamp(job.createdAt)}</span>
         <JobStatus state={job.state} />
+        {mirrorDetails && job.kind === "mirror" && <MirrorJobLink id={job.id} />}
         {job.message && <p className="w-full text-xs text-muted">{job.message}</p>}
       </li>)}
     </ul> : <Blank>Noch keine Aufträge erfasst.</Blank>}
   </section>;
+}
+
+function MirrorJobLink({ id }: { id: string }) {
+  return <Link href={{ pathname: "/mirror", query: { job: id } }} prefetch={false}
+    className="rounded-md border border-line px-3 py-2 text-sm font-medium text-brand-strong hover:bg-canvas">Details</Link>;
 }
 
 function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }) {
@@ -88,6 +101,7 @@ function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }
       {jobs.map(({ id, repository, state }) => <li key={id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
         <Link href={{ pathname: "/mirror", query: { repository } }} className="flex-1 break-all font-mono text-sm text-brand-strong hover:underline">{repository}</Link>
         <JobStatus state={state} />
+        <MirrorJobLink id={id} />
         {editable && (state === "queued" || state === "running") &&
           <ActionForm action="controlOperation" fields={{ id, command: "cancel" }} label="Abbrechen" danger />}
         {editable && isResumable(state) &&
@@ -95,6 +109,63 @@ function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }
       </li>)}
     </ul>
   </section>;
+}
+
+export function MirrorJobView({ job }: { job: MirrorOperation }) {
+  const active = isActive(job.state);
+  const { progress } = job;
+  const remaining = progress?.remainingPackageBytes ?? null;
+  const total = progress?.totalPackageBytes ?? null;
+  const file = progress?.file;
+  const planning = active && (!progress || progress.phase === "metadata" || progress.phase === "planning");
+
+  return <>
+    <AutoRefresh active={active} intervalMs={1500} />
+    <Link href={{ pathname: "/mirror", query: { repository: job.repository } }}
+      className="mb-4 inline-block text-sm text-brand-strong hover:underline">Zurück zu Mirror &amp; Snapshots</Link>
+    <Title>Synchronisierungsdetails</Title>
+    <section className={card}>
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <div>
+          <h2 className="break-all font-mono text-base font-semibold">{job.repository}</h2>
+          <p className="mt-1 text-sm text-muted">Auftrag #{job.id} · {stamp(job.createdAt)}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <JobStatus state={job.state} />
+          {(job.state === "queued" || job.state === "running") &&
+            <ActionForm action="controlOperation" fields={{ id: job.id, command: "cancel" }} label="Abbrechen" danger />}
+        </div>
+      </div>
+      <div className="space-y-5 px-5 py-4">
+        {job.message && <p className="text-sm text-muted">{job.message}</p>}
+        {active && progress && <p className="text-sm font-medium">{mirrorPhases[progress.phase]}</p>}
+        <dl className="grid gap-4 sm:grid-cols-3">
+          <div>
+            <dt className="text-sm text-muted">In diesem Lauf geladen</dt>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">{progress ? bytes(progress.transferredBytes) : "—"}</dd>
+          </div>
+          <div>
+            <dt className="text-sm text-muted">Noch zu laden (Pakete)</dt>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">{remaining === null ? (planning ? "Wird ermittelt" : "—") : bytes(remaining)}</dd>
+          </div>
+          <div>
+            <dt className="text-sm text-muted">Geplante Paketdaten</dt>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">{total === null ? "—" : bytes(total)}</dd>
+          </div>
+        </dl>
+        {total !== null && total > 0 && remaining !== null &&
+          <progress aria-label="Fortschritt der Paketdownloads" className="block h-2 w-full accent-brand"
+            max={total} value={Math.max(0, total - remaining)} />}
+        <div className="border-t border-line pt-4">
+          <h3 className="text-sm font-medium">{active ? "Aktuelle Datei" : "Zuletzt aktive Datei"}</h3>
+          {file ? <>
+            <p className="mt-1 break-all font-mono text-sm">{file.path}</p>
+            <p className="mt-1 text-sm text-muted tabular-nums">{bytes(file.receivedBytes)}{file.totalBytes !== null && ` von ${bytes(file.totalBytes)}`}</p>
+          </> : <p className="mt-1 text-sm text-muted">{active ? "Gerade keine Übertragung." : "—"}</p>}
+        </div>
+      </div>
+    </section>
+  </>;
 }
 
 export function MirrorsView({ repositories, activity, active, editable }: {
@@ -165,7 +236,7 @@ export function MirrorsView({ repositories, activity, active, editable }: {
         </div>
       </section>}
     </div>
-    <JobList refresh={false} jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot"].includes(job.kind))} />
+    <JobList refresh={false} mirrorDetails jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot"].includes(job.kind))} />
   </>;
 }
 

@@ -166,12 +166,34 @@ $app->post_ok("$admin_path/mirrors" => $headers => json => {
 })->status_is(201)->json_has('/id');
 my $sync_id = $app->tx->res->json->{id};
 ok($wait_for_job->($sync_id, sub { shift->{state} eq 'running' && $slow_requests }), 'new mirror sync starts downloading automatically');
+$app->get_ok("$operations/$sync_id")->status_is(401);
+my $live;
+for (1 .. 100) {
+  $live = $app->ua->get("$operations/$sync_id" => $headers)->result->json;
+  last if ($live->{progress}->{file}->{path} // '') eq '/resume/pool/slow.deb'
+    && $live->{progress}->{file}->{receivedBytes};
+  sleep(0.05);
+}
+is($live->{state}, 'running', 'job details report a live operation');
+my $progress = $live->{progress};
+is($progress->{phase}, 'packages', 'details identify the package download phase');
+is($progress->{file}->{path}, '/resume/pool/slow.deb', 'details identify the file being downloaded');
+cmp_ok($progress->{file}->{receivedBytes}, '>', 0, 'details count bytes from live chunks');
+is($progress->{file}->{totalBytes}, length($long_payload), 'details use the package index size for a chunked response');
+is($progress->{totalPackageBytes}, length($payload) + length($long_payload), 'package plan counts both missing files');
+is($progress->{remainingPackageBytes}, length($long_payload) - $progress->{file}->{receivedBytes},
+  'remaining bytes subtract completed packages and the current transfer');
+cmp_ok($progress->{transferredBytes}, '>', length($payload) + $progress->{file}->{receivedBytes},
+  'transferred bytes include repository metadata');
+
 my $control = "$operations/control";
 $app->post_ok($control => json => {id => $sync_id, command => 'cancel'})->status_is(401);
 $app->post_ok($operations => $headers => json => {repository => 'resumable', kind => 'mirror'})->status_is(409);
 $app->post_ok($control => $headers => json => {id => $sync_id, command => 'cancel'})
   ->status_is(202)->json_is('/state', 'cancelling');
 is(($wait_for_job->($sync_id, $finished) // {})->{state}, 'cancelled', 'active download was cancelled');
+$app->get_ok("$operations/$sync_id" => $headers)->status_is(200)
+  ->json_is('/progress/file/path', '/resume/pool/slow.deb');
 ok(-f "$root/head/resumable/pool/example.deb", 'the completed package was kept');
 ok(!-e "$root/head/resumable/pool/slow.deb" && !-e "$root/head/resumable/dists/stable/Release",
   'neither the interrupted package nor the new Release was published');
@@ -185,6 +207,9 @@ my $resumed_id = $app->tx->res->json->{id};
 isnt($resumed_id, $sync_id, 'resuming records a new attempt');
 $app->post_ok($control => $headers => json => {id => $sync_id, command => 'resume'})->status_is(409);
 is(($wait_for_job->($resumed_id, $finished) // {})->{state}, 'succeeded', 'resumed sync completed');
+$app->get_ok("$operations/$resumed_id" => $headers)->status_is(200)
+  ->json_is('/progress/totalPackageBytes', length($long_payload))
+  ->json_is('/progress/remainingPackageBytes', 0)->json_is('/progress/file', undef);
 is($complete_requests, 1, 'resuming did not request the completed package again');
 is($slow_requests, 2, 'resuming retried the interrupted package');
 is(-s "$root/head/resumable/pool/slow.deb", length($long_payload), 'resumed package was published in full');
