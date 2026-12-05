@@ -1,0 +1,124 @@
+package Rex::Repositorio::Server::Yum::Admin;
+
+use Mojo::Base 'Mojolicious::Controller';
+use File::Spec;
+use Mojo::JSON qw(true false);
+use Mojo::URL;
+use Mojo::Util 'secure_compare';
+use Rex::Repositorio;
+use Rex::Repositorio::Database;
+use Try::Tiny;
+
+# VERSION
+
+sub login {
+  my ($self) = @_;
+  my $credentials = $self->req->json;
+  return $self->_unauthorized unless ref($credentials) eq 'HASH'
+    && !ref($credentials->{username}) && !ref($credentials->{password});
+
+  return $self->_with_database(sub {
+    my ($db) = @_;
+    my $session = $db->login($credentials->{username}, $credentials->{password});
+    return $self->_unauthorized unless $session;
+    return $self->render(status => 201, json => $session);
+  });
+}
+
+sub logout {
+  my ($self) = @_;
+  my ($candidate) = ($self->req->headers->authorization // '') =~ /\ABearer (\S+)\z/i;
+  return $self->_unauthorized unless defined $candidate;
+
+  return $self->_with_database(sub {
+    shift->revoke_session($candidate);
+    return $self->rendered(204);
+  });
+}
+
+sub repositories {
+  my ($self) = @_;
+  my ($candidate) = ($self->req->headers->authorization // '') =~ /\ABearer (\S+)\z/i;
+  return $self->_unauthorized unless defined $candidate;
+
+  if (length($ENV{REPOSITORIO_DB_DSN} // '')) {
+    return $self->_with_database(sub {
+      my $username = shift->session_user($candidate);
+      return $self->_unauthorized unless defined $username;
+      return $self->_render_repositories($username);
+    });
+  }
+
+  my $token = $ENV{REPOSITORIO_ADMIN_TOKEN} // '';
+  return $self->_unauthorized unless length $token && secure_compare($candidate, $token);
+  return $self->_render_repositories;
+}
+
+sub _render_repositories {
+  my ($self, $username) = @_;
+  my %config = (TagStyle => 'TopDir', %{ $self->config });
+  my $repos = $config{Repository} // {};
+  my $app = Rex::Repositorio->new(config => \%config, logger => $self->app->log);
+  my $top_dir = $config{TagStyle} eq 'TopDir';
+  my @top_tags = $top_dir ? _tag_candidates($config{RepositoryRoot}) : ();
+  my @rows;
+
+  for my $name (sort keys %$repos) {
+    my $repo = $repos->{$name};
+    next if ($repo->{type} // '') eq 'Docker';
+
+    my $local = $repo->{local} // '';
+    my @tags;
+    my $ready = false;
+    if (length $local) {
+      $ready = true if -d $app->get_repo_dir(repo => $name);
+      my @candidates = $top_dir
+        ? @top_tags
+        : _tag_candidates(File::Spec->catdir($config{RepositoryRoot}, $local));
+      @tags = grep { -d $app->get_repo_dir(repo => $name, tag => $_) } @candidates;
+    }
+
+    my $source_host = length($repo->{url} // '') ? Mojo::URL->new($repo->{url})->host : undef;
+    push @rows, {
+      name         => $name,
+      format       => $repo->{type} // '',
+      kind         => length($repo->{url} // '') ? 'mirror' : 'local',
+      ready        => $ready,
+      architecture => $repo->{arch},
+      distribution => $repo->{dist},
+      component    => $repo->{component},
+      sourceHost   => $source_host,
+      snapshots    => \@tags,
+    };
+  }
+
+  my %payload = (repositories => \@rows);
+  $payload{username} = $username if defined $username;
+  return $self->render(json => \%payload);
+}
+
+sub _unauthorized {
+  my ($self) = @_;
+  $self->res->headers->www_authenticate('Bearer realm="Repositorio Admin"');
+  return $self->render(status => 401, json => {error => 'Authentication required'});
+}
+
+sub _with_database {
+  my ($self, $callback) = @_;
+  return try {
+    $callback->(Rex::Repositorio::Database->connect_from_env);
+  } catch {
+    $self->app->log->error('Repositorio admin request failed while using PostgreSQL');
+    $self->render(status => 503, json => {error => 'Administration unavailable'});
+  };
+}
+
+sub _tag_candidates {
+  my ($dir) = @_;
+  opendir my $dh, $dir or return ();
+  my @tags = sort grep { !/^\./ && $_ ne 'head' } readdir $dh;
+  closedir $dh;
+  return @tags;
+}
+
+1;

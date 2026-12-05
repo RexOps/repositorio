@@ -33,6 +33,18 @@ sub startup {
   $self->plugin("Rex::Repositorio::Server::Helper::RenderFile");
 
   my $r = $self->routes;
+  my $database = length($ENV{REPOSITORIO_DB_DSN} // '');
+  if ($database || length($ENV{REPOSITORIO_ADMIN_TOKEN} // '')) {
+    my $admin = $r->under('/_repositorio/admin')->to(cb => sub {
+      shift->res->headers->cache_control('no-store');
+      return 1;
+    });
+    $admin->get('/repositories')->to('admin#repositories');
+    if ($database) {
+      $admin->post('/session')->to('admin#login');
+      $admin->delete('/session')->to('admin#logout');
+    }
+  }
   $r->get('/')->to('file#index');
   $r->get('/:tag')->to('file#index');
   $r->get('/:tag/:repo/errata')->to('errata#query');

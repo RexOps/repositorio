@@ -35,6 +35,10 @@ let
     with ps; [
       commonsense
       ConfigGeneral
+      CryptArgon2
+      CryptURandom
+      DBI
+      DBDPg
       IOAll
       JSONXS
       libwwwperl
@@ -44,6 +48,7 @@ let
       Mojolicious
       Moose
       ParamsValidate
+      TermReadKey
       TryTiny
       XMLLibXML
       XMLSimple
@@ -58,7 +63,7 @@ let
     ]);
 in
 {
-  packages = [ perlWithPackages pkgs.git pkgs.xz pkgs.zstd ];
+  packages = [ perlWithPackages pkgs.git pkgs.postgresql_17 pkgs.xz pkgs.zstd ];
 
   # MakeMaker calls the underlying Perl directly via $^X.
   env.PERL5LIB = "${perlWithPackages}/${perl.libPrefix}";

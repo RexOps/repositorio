@@ -14,6 +14,8 @@ use Rex::Repositorio;
 use Rex::Repositorio::Errata::Version 'compare_versions';
 use Rex::Repositorio::Server::Yum;
 
+local $ENV{REPOSITORIO_DB_DSN};
+
 my $bin = getcwd() . '/bin/repositorio';
 my $root = tempdir(CLEANUP => 1);
 my $archive = "$root/advisories.zip";

@@ -20,6 +20,62 @@ dzil build
 From outside the shell, run `devenv test` to check the Perl version and run
 the test suite.
 
+### Admin UI
+
+The Next.js app in `admin/` provides a signed-in, read-only repository
+inventory with search, filters, and local snapshot tags. It runs on Node.js 22
+or later. The Perl backend uses PostgreSQL for administrators, sessions, and
+repository definitions.
+
+Create a PostgreSQL database and give the Repositorio role permission to create
+tables in its schema. Set the database connection in the Perl environment. For
+password authentication, provide `REPOSITORIO_DB_PASSWORD` through the process
+environment.
+
+```sh
+export REPOSITORIO_DB_DSN='dbi:Pg:dbname=repositorio;host=127.0.0.1;port=5432'
+export REPOSITORIO_DB_USER=repositorio
+
+repositorio --db-init
+repositorio --db-import
+repositorio --admin-create=admin
+```
+
+Run the import with the existing `repositorio.conf` in place. It copies whole
+`<Repository ...>` blocks, including Docker and OSV settings, updates matching
+names, and preserves database-only definitions. With the DSN set, PostgreSQL is
+the source for repository definitions. Global settings such as
+`RepositoryRoot`, `TagStyle`, and logging still come from the file. The
+built-in server reads repository definitions at startup and must be restarted
+after a new import. Installations without a DSN continue to read the file.
+
+The administrator command prompts for a password and asks for confirmation on
+an interactive terminal. For provisioning via a pipe, it reads one line from
+standard input. Passwords are hashed with Argon2id. Sessions expire after eight
+hours and are revoked when the user signs out.
+
+Start the built-in server with a configured package repository name and run
+the frontend in another terminal.
+
+```sh
+repositorio --repo=your-package-repository --server daemon -- --listen http://127.0.0.1:3000
+```
+
+```sh
+cd admin
+npm ci
+REPOSITORIO_API_URL=http://127.0.0.1:3000 REPOSITORIO_COOKIE_SECURE=false npm run dev
+```
+
+Open `http://127.0.0.1:3001/admin` and sign in with the administrator account.
+The cookie defaults to Secure for HTTPS deployments. The override above is for
+local HTTP testing. The Next.js scripts bind to loopback. For a UI preview
+without a backend, run `REPOSITORIO_DEMO=1 npm run dev` with no API URL set.
+
+To run the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN`
+and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`.
+The tests create and clean up their own schema.
+
 ### Need help?
 
 If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.

@@ -1,0 +1,34 @@
+import "server-only";
+
+import { cookies } from "next/headers";
+
+export const sessionCookie = "repositorio_session";
+export const sessionPattern = /^[a-f0-9]{64}$/;
+
+export function adminOrigin() {
+  const url = URL.parse(process.env.REPOSITORIO_API_URL ?? "");
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+  return url.origin;
+}
+
+export async function sessionToken() {
+  const token = (await cookies()).get(sessionCookie)?.value;
+  return token && sessionPattern.test(token) ? token : undefined;
+}
+
+export function requestAdmin(path: "/repositories" | "/session", init?: RequestInit, token?: string) {
+  const origin = adminOrigin();
+  if (!origin) throw new Error("Repositorio API origin is unavailable");
+
+  const headers = new Headers(init?.headers);
+  headers.set("Accept", "application/json");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  return fetch(new URL(`/_repositorio/admin${path}`, origin), {
+    ...init,
+    headers,
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+}
