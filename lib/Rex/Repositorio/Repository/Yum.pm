@@ -10,7 +10,6 @@ package Rex::Repositorio::Repository::Yum;
 use Moose;
 use Try::Tiny;
 use Carp;
-use Fcntl qw(LOCK_EX);
 use File::Basename qw(basename);
 use File::Spec;
 use File::Path qw(make_path);
@@ -41,7 +40,7 @@ sub mirror {
 
 sub _mirror_rpmmd {
   my ( $self, $url, $repo_dir, $option, %settings ) = @_;
-  my $lock = $settings{lock} // $self->_lock_rpm_mirror($repo_dir);
+  my $lock = $settings{lock} // $self->_lock_mirror_directory($repo_dir);
   my $stage = File::Temp->newdir( '.repositorio-XXXXXX', DIR => $repo_dir );
 
   my $manifest = 'repodata/repomd.xml';
@@ -87,6 +86,7 @@ sub _mirror_rpmmd {
   }
 
   # Readers must see the old metadata until the new files have passed their checks.
+  $self->_check_mirror_cancel(1);
   for my $file ( sort keys %replacements ) {
     $self->_publish_mirror_file( "$replacements{$file}", $file );
   }
@@ -103,14 +103,6 @@ sub _mirror_rpmmd {
   }
   $self->_publish_mirror_file( "$stage/$manifest", "$repo_dir/$manifest" );
   return 1;
-}
-
-sub _lock_rpm_mirror {
-  my ( $self, $repo_dir ) = @_;
-  make_path($repo_dir);
-  open my $lock, '>>', "$repo_dir/.repositorio.lock" or confess "Cannot open RPM mirror lock: $!";
-  flock $lock, LOCK_EX or confess "Cannot lock $repo_dir: $!";
-  return $lock;
 }
 
 sub _read_repomd {
@@ -330,6 +322,7 @@ sub _mirror_rpm_images {
       $self->_fetch_mirror_file( "$url/$file", "$repo_dir/$file", missing_ok => 1 );
     }
     catch {
+      $self->_check_mirror_cancel;
       $self->app->logger->error("Error downloading $url/$file: $_");
     };
   }

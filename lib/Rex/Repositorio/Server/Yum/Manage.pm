@@ -47,7 +47,16 @@ sub add_mirror {
       return $self->_error(409, 'Dieser lokale Repository-Pfad wird bereits verwendet.')
         if $local eq $name || index($local, "$name/") == 0;
     }
-    return $self->_error(409, 'Dieses Repository existiert bereits.') unless $db->create_repository($name, \%settings);
+    my $sync = ($data->{sync} // '') eq '1';
+    my $created = $db->create_repository($name, \%settings, $sync);
+    return $self->_error(409, 'Dieses Repository existiert bereits.') unless defined $created;
+    if ($sync) {
+      my $config = $self->_database_config($db);
+      $self->_launch_operation($created, Rex::Repositorio::Server::Yum::Admin::Work->app($config), {
+        repository => $name, kind => 'mirror',
+      });
+      return $self->render(status => 201, json => {repository => $name, id => $created});
+    }
     return $self->render(status => 201, json => {repository => $name});
   });
 }
@@ -93,23 +102,59 @@ sub start_operation {
     }
 
     my $id = $db->queue_operation($name, $kind);
-    my $log = $self->app->log;
-    my $work = {repository => $name, kind => $kind, tag => $tag, source => $source};
-    Mojo::IOLoop::Subprocess->new->run(sub {
-      my $worker_db = Rex::Repositorio::Database->connect_from_env;
-      $worker_db->run_operation($id, $name, sub {
-        Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work);
-      });
-      return 1;
-    }, sub {
-      my (undef, $error) = @_;
-      if ($error) {
-        $error =~ s{(https?://)[^\s/@]+@}{$1 . '[redacted]@'}ge;
-        $log->error("Admin operation $id failed: $error");
-        eval { Rex::Repositorio::Database->connect_from_env->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
-      }
-    });
+    return $self->_error(409, 'Für diesen Mirror läuft bereits eine Synchronisierung.') unless defined $id;
+    $self->_launch_operation($id, $app, {repository => $name, kind => $kind, tag => $tag, source => $source});
     return $self->render(status => 202, json => {id => $id});
+  });
+}
+
+sub control_operation {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db) = @_;
+    my ($id, $command) = @{$self->_json_body}{qw(id command)};
+    return $self->_error(400, 'Ungültige Auftragsaktion.')
+      unless defined $id && $id =~ /\A[1-9][0-9]{0,18}\z/
+      && (length($id) < 19 || $id le '9223372036854775807')
+      && defined $command && $command =~ /\A(?:cancel|resume)\z/;
+    my $name = $db->mirror_operation_repository($id);
+    return $self->_error(404, 'Synchronisierung nicht gefunden.') unless defined $name;
+    if ($command eq 'cancel') {
+      my $state = $db->cancel_mirror_operation($id);
+      return $self->_error(409, 'Die Synchronisierung wurde bereits angehalten oder ist abgeschlossen.') unless defined $state;
+      return $self->render(status => 202, json => {id => $id, state => $state});
+    }
+
+    my $config = $self->_database_config($db);
+    my $repo = $config->{Repository}->{$name};
+    return $self->_error(409, 'Dieser Mirror kann nicht mehr synchronisiert werden.')
+      unless $repo && length($repo->{local} // '') && length($repo->{url} // '')
+      && ($repo->{type} // '') =~ /\A(?:Apt|Yum|OpenSuSE)\z/;
+    my $next_id = $db->queue_operation($name, 'mirror', $id);
+    return $self->_error(409, 'Diese Synchronisierung kann nicht mehr fortgesetzt werden.') unless defined $next_id;
+    $self->_launch_operation($next_id, Rex::Repositorio::Server::Yum::Admin::Work->app($config), {
+      repository => $name, kind => 'mirror',
+    });
+    return $self->render(status => 202, json => {id => $next_id});
+  });
+}
+
+sub _launch_operation {
+  my ($self, $id, $app, $work) = @_;
+  my $log = $self->app->log;
+  Mojo::IOLoop::Subprocess->new->run(sub {
+    my $worker_db = Rex::Repositorio::Database->connect_from_env;
+    $worker_db->run_operation($id, $work->{repository}, sub {
+      Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, @_);
+    });
+    return 1;
+  }, sub {
+    my (undef, $error) = @_;
+    if ($error) {
+      $error =~ s{(https?://)[^\s/@]+@}{$1 . '[redacted]@'}ge;
+      $log->error("Admin operation $id failed: $error");
+      eval { Rex::Repositorio::Database->connect_from_env->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
+    }
   });
 }
 

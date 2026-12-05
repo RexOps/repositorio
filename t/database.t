@@ -7,6 +7,7 @@ use File::Path 'make_path';
 use File::Temp 'tempdir';
 use IO::Compress::Zip 'zip';
 use JSON::XS 'encode_json';
+use Mojo::IOLoop;
 use Test::Mojo;
 use Test::More;
 use Time::HiRes 'sleep';
@@ -91,18 +92,22 @@ open my $package, '>', "$root/head/apt/package.deb" or die $!;
 print {$package} 'fixture package';
 close $package or die $!;
 
-my $wait_for_operation = sub {
-  my ($payload) = @_;
-  $app->post_ok($operations => $headers => json => $payload)->status_is(202);
-  my $id = $app->tx->res->json->{id};
+my $wait_for_job = sub {
+  my ($id, $ready) = @_;
   return unless defined $id;
   for (1 .. 100) {
     my $report = $app->ua->get($operations => $headers)->result->json;
     my ($job) = grep { $_->{id} eq $id } @{ $report->{recent} // [] };
-    return $job if $job && $job->{state} !~ /\A(?:queued|running)\z/;
+    return $job if $job && $ready->($job);
     sleep(0.05);
   }
   return;
+};
+my $finished = sub { shift->{state} !~ /\A(?:queued|running|cancelling)\z/ };
+my $wait_for_operation = sub {
+  my ($payload) = @_;
+  $app->post_ok($operations => $headers => json => $payload)->status_is(202);
+  return $wait_for_job->($app->tx->res->json->{id}, $finished);
 };
 
 $app->post_ok($operations => $headers => json => {repository => 'apt', kind => 'delete_snapshot', tag => 'head'})->status_is(400);
@@ -134,6 +139,62 @@ my $mirror = $wait_for_operation->({repository => 'synced', kind => 'mirror'});
 is($mirror->{state}, 'succeeded', 'mirror job fetched a verified package from the fixture') or diag explain $mirror;
 ok(-f "$root/head/synced/pool/example.deb", 'mirror published the local package');
 is($db->operations->{daily}->[0]->{succeeded}, 1, 'successful mirror job appears in statistics');
+
+my $long_payload = 'x' x 1000;
+my $two_packages = $index . "\nPackage: slow\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/slow.deb\n"
+  . 'Size: ' . length($long_payload) . "\nSHA256: " . sha256_hex($long_payload) . "\n";
+my $two_package_release = "Suite: stable\nSHA256:\n " . sha256_hex($two_packages)
+  . ' ' . length($two_packages) . " main/binary-amd64/Packages\n";
+my ($complete_requests, $slow_requests) = (0, 0);
+$upstream->app->routes->get('/resume/dists/stable/Release')->to(cb => sub { shift->render(data => $two_package_release) });
+$upstream->app->routes->get('/resume/dists/stable/main/binary-amd64/Packages')->to(cb => sub { shift->render(data => $two_packages) });
+$upstream->app->routes->get('/resume/pool/example.deb')->to(cb => sub {
+  ++$complete_requests;
+  shift->render(data => $payload);
+});
+$upstream->app->routes->get('/resume/pool/slow.deb')->to(cb => sub {
+  my $c = shift;
+  return $c->render(data => $long_payload) if ++$slow_requests > 1;
+  $c->render_later;
+  $c->write_chunk('x');
+  my $timer = Mojo::IOLoop->recurring(0.15 => sub { $c->write_chunk('x') });
+  $c->on(finish => sub { Mojo::IOLoop->remove($timer) });
+});
+my $resume_url = $upstream->ua->server->url->clone->path('/resume')->to_string;
+$app->post_ok("$admin_path/mirrors" => $headers => json => {
+  name => 'resumable', type => 'Apt', url => $resume_url, arch => 'amd64', dist => 'stable', component => 'main', sync => 1,
+})->status_is(201)->json_has('/id');
+my $sync_id = $app->tx->res->json->{id};
+ok($wait_for_job->($sync_id, sub { shift->{state} eq 'running' && $slow_requests }), 'new mirror sync starts downloading automatically');
+my $control = "$operations/control";
+$app->post_ok($control => json => {id => $sync_id, command => 'cancel'})->status_is(401);
+$app->post_ok($operations => $headers => json => {repository => 'resumable', kind => 'mirror'})->status_is(409);
+$app->post_ok($control => $headers => json => {id => $sync_id, command => 'cancel'})
+  ->status_is(202)->json_is('/state', 'cancelling');
+is(($wait_for_job->($sync_id, $finished) // {})->{state}, 'cancelled', 'active download was cancelled');
+ok(-f "$root/head/resumable/pool/example.deb", 'the completed package was kept');
+ok(!-e "$root/head/resumable/pool/slow.deb" && !-e "$root/head/resumable/dists/stable/Release",
+  'neither the interrupted package nor the new Release was published');
+ok(!glob("$root/head/resumable/pool/.download-*"), 'cancelled download removed its temporary file');
+$app->get_ok($inventory_path => $headers)->status_is(200);
+my ($resumable) = grep { $_->{name} eq 'resumable' } @{ $app->tx->res->json->{repositories} };
+ok(!$resumable->{ready}, 'partial first sync does not appear ready');
+
+$app->post_ok($control => $headers => json => {id => $sync_id, command => 'resume'})->status_is(202);
+my $resumed_id = $app->tx->res->json->{id};
+isnt($resumed_id, $sync_id, 'resuming records a new attempt');
+$app->post_ok($control => $headers => json => {id => $sync_id, command => 'resume'})->status_is(409);
+is(($wait_for_job->($resumed_id, $finished) // {})->{state}, 'succeeded', 'resumed sync completed');
+is($complete_requests, 1, 'resuming did not request the completed package again');
+is($slow_requests, 2, 'resuming retried the interrupted package');
+is(-s "$root/head/resumable/pool/slow.deb", length($long_payload), 'resumed package was published in full');
+
+my $queued_id = $db->queue_operation('resumable', 'mirror');
+$app->post_ok($control => $headers => json => {id => $queued_id, command => 'cancel'})
+  ->status_is(202)->json_is('/state', 'cancelled');
+my $ran_cancelled_job = 0;
+$db->run_operation($queued_id, 'resumable', sub { $ran_cancelled_job = 1 });
+ok(!$ran_cancelled_job, 'a cancelled queued sync cannot be claimed by its worker');
 
 $db->import_repositories({registry => {type => 'Docker', local => 'oci-data'}});
 my $store = Rex::Repositorio::Server::Docker::Store->new(root => "$root/head/oci-data/oci");

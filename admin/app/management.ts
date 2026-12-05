@@ -4,13 +4,14 @@ export type Operation = {
   id: string;
   repository: string;
   kind: "mirror" | "snapshot" | "delete_snapshot" | "storage" | "osv";
-  state: "queued" | "running" | "succeeded" | "failed" | "interrupted";
+  state: "queued" | "running" | "cancelling" | "cancelled" | "succeeded" | "failed" | "interrupted";
   message: string | null;
   createdAt: string;
 };
 
 export type Activity = {
   recent: Operation[];
+  mirrors: Operation[];
   daily: { day: string; succeeded: number; failed: number }[];
   storage: { repository: string; bytes: string; measuredAt: string }[];
 };

@@ -62,6 +62,13 @@ server. Their status is shown in the admin UI. The statistics cover mirror runs
 started from the admin UI. Storage is measured on request and counts shared
 hardlinks once per repository.
 
+Adding a mirror in the admin UI starts its first sync. The Mirror & Snapshots
+page shows the current sync status and lets you cancel and resume a sync.
+Cancellation takes effect at the next safe download checkpoint. Resuming
+reuses complete packages that match the upstream metadata and downloads the
+interrupted file again. The new repository metadata is published only after
+the required downloads succeed.
+
 The registry screen uses the existing OCI store. It shows tags and manifests and
 can remove a specific tag while preserving the manifest and other tags. The
 CVE/OSV screen checks a package version against the selected local stand and

@@ -46,6 +46,7 @@ sub startup {
       $admin->post('/mirrors')->to('manage#add_mirror');
       $admin->get('/operations')->to('manage#operations');
       $admin->post('/operations')->to('manage#start_operation');
+      $admin->post('/operations/control')->to('manage#control_operation');
       $admin->get('/registry')->to('manage#registry');
       $admin->delete('/registry/tag')->to('manage#delete_registry_tag');
       $admin->get('/security')->to('manage#security');

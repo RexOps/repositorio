@@ -9,7 +9,6 @@ package Rex::Repositorio::Repository::Apt;
 
 use Moose;
 use Carp;
-use Fcntl qw(LOCK_EX);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -44,9 +43,7 @@ sub mirror {
   my $repo_dir = $self->app->get_repo_dir( repo => $self->repo->{name} );
   my $suite_dir = File::Spec->catdir( $repo_dir, 'dists', $dist );
   my $suite_url = "$base_url/dists/$dist";
-  make_path($suite_dir);
-  open my $lock, '>>', "$suite_dir/.repositorio.lock" or confess "Cannot open APT mirror lock: $!";
-  flock $lock, LOCK_EX or confess "Cannot lock $suite_dir: $!";
+  my $lock = $self->_lock_mirror_directory($suite_dir);
   my $staging = File::Temp->newdir( '.repositorio-XXXXXX', DIR => $suite_dir );
 
   $self->app->logger->notice("Downloading APT metadata for $dist...");
@@ -153,6 +150,7 @@ sub mirror {
   }
 
   # Publish the verified payload and immutable indexes before the new Release.
+  $self->_check_mirror_cancel(1);
   for my $file ( sort keys %replacements ) {
     $self->_publish_mirror_file( "$replacements{$file}", $file );
   }

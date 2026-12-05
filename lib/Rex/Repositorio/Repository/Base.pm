@@ -22,12 +22,39 @@ use File::Temp;
 use File::Copy;
 use Digest::SHA;
 use Digest::MD5;
+use Errno qw(EAGAIN EINTR EWOULDBLOCK);
+use Fcntl qw(LOCK_EX LOCK_NB);
 use Rex::Repositorio::Errata;
+use Time::HiRes 'sleep';
 
 # VERSION
 
 has app  => ( is => 'ro' );
 has repo => ( is => 'ro' );
+has mirror_cancel => ( is => 'ro' );
+
+sub _check_mirror_cancel {
+  my ($self, $force) = @_;
+  my $check = $self->mirror_cancel;
+  $check->($force) if $check;
+}
+
+sub _lock_mirror_directory {
+  my ($self, $directory) = @_;
+  make_path($directory);
+  open my $lock, '>>', "$directory/.repositorio.lock" or confess "Cannot open mirror lock: $!";
+  unless ($self->mirror_cancel) {
+    flock $lock, LOCK_EX or confess "Cannot lock $directory: $!";
+    return $lock;
+  }
+  until (flock $lock, LOCK_EX | LOCK_NB) {
+    confess "Cannot lock $directory: $!" unless $! == EWOULDBLOCK || $! == EAGAIN || $! == EINTR;
+    $self->_check_mirror_cancel;
+    sleep(0.25);
+  }
+  $self->_check_mirror_cancel(1);
+  return $lock;
+}
 
 sub ua {
   my ($self) = @_;
@@ -261,20 +288,24 @@ sub _download_binary_file {
 
   while (!$success && $retry_count <= $max_retries ) {
     my $t1 = time();
-    open my $fh, '>', $option{dest};
+    $self->_check_mirror_cancel;
+    open my $fh, '>', $option{dest} or confess "Cannot open $option{dest}: $!";
     binmode $fh;
     my $resp = $self->ua->get(
       $option{url},
       ':content_cb' => sub {
         my ( $data, $response, $protocol ) = @_;
-        print $fh $data;
+        $self->_check_mirror_cancel;
+        print {$fh} $data or die "Cannot write $option{dest}: $!\n";
       }
     );
-    close $fh;
+    close $fh or confess "Cannot close $option{dest}: $!";
+    # LWP catches exceptions raised by the content callback.
+    $self->_check_mirror_cancel;
     my $tdiff = time() - $t1;
     $self->app->logger->debug("_download_binary_file: $option{url} took: ${tdiff} seconds");
 
-    if ( !$resp->is_success ) {
+    if ( !$resp->is_success || $resp->header('Client-Aborted') ) {
       unlink $option{dest};
       return if $option{missing_ok} && $resp->code == 404;
       $self->app->logger->error("_download_binary_file: $option{url} failed with status: " . $resp->status_line);
@@ -311,6 +342,7 @@ sub _mirror_relative_path {
 
 sub _fetch_mirror_file {
   my ( $self, $url, $destination, %option ) = @_;
+  $self->_check_mirror_cancel;
   my $entry = $option{entry};
   my $format = $option{format} // 'Repository';
   my $replacements = $option{replacements};

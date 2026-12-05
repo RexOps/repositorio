@@ -7,7 +7,7 @@ import { initialMirrorDraft, mirrorPresetGroups, mirrorPresets, type MirrorDraft
 import type { Repository } from "./repositories";
 
 export function ActionForm({ action, fields, label, children, danger }: {
-  action: "mirror" | "operation" | "deleteTag" | "securitySource";
+  action: "mirror" | "operation" | "controlOperation" | "deleteTag" | "securitySource";
   fields?: Record<string, string>;
   label: string;
   children?: ReactNode;
@@ -30,13 +30,13 @@ export function ActionForm({ action, fields, label, children, danger }: {
   );
 }
 
-export function AutoRefresh({ active }: { active: boolean }) {
+export function AutoRefresh({ active, intervalMs = 3500 }: { active: boolean; intervalMs?: number }) {
   const router = useRouter();
   useEffect(() => {
     if (!active) return;
-    const interval = window.setInterval(() => router.refresh(), 3500);
+    const interval = window.setInterval(() => router.refresh(), intervalMs);
     return () => window.clearInterval(interval);
-  }, [active, router]);
+  }, [active, intervalMs, router]);
   return null;
 }
 

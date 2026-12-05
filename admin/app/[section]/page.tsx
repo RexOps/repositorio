@@ -7,7 +7,7 @@ import { fetchSection, type Activity, type Registry, type Security } from "../ma
 import { MirrorsView, RegistryView, SecurityView, StatisticsView, ViewError } from "../management-views";
 
 export const dynamic = "force-dynamic";
-const emptyActivity: Activity = { recent: [], daily: [], storage: [] };
+const emptyActivity: Activity = { recent: [], mirrors: [], daily: [], storage: [] };
 const emptyRegistry: Registry = { registries: [], registry: null, images: [], image: null, tags: [] };
 
 export default async function ManagementPage({ params, searchParams }: {

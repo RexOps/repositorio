@@ -1,4 +1,4 @@
-import { AlertCircle, Database, Folder, Plus, Shield } from "lucide-react";
+import { AlertCircle, Database, Folder, LoaderCircle, Plus, Shield } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ActionForm, AutoRefresh, CopyValue, Field, inputClass, MirrorFields, PackageCheck, SourceFields } from "./management-controls";
@@ -11,7 +11,8 @@ const head = "bg-[#fafafa] text-left text-xs font-medium text-muted";
 const number = new Intl.NumberFormat("de-DE");
 const time = new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
 const statusNames: Record<Operation["state"], string> = {
-  queued: "Wartet", running: "Läuft", succeeded: "Erfolgreich", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
+  queued: "Wartet", running: "Läuft", cancelling: "Wird abgebrochen", cancelled: "Abgebrochen",
+  succeeded: "Erfolgreich", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
 };
 const operationNames: Record<Operation["kind"], string> = {
   mirror: "Synchronisieren", snapshot: "Snapshot erstellen", delete_snapshot: "Snapshot entfernen",
@@ -48,19 +49,51 @@ function Blank({ children }: { children: ReactNode }) {
   return <p className="p-5 text-sm text-muted">{children}</p>;
 }
 
-function JobList({ jobs }: { jobs: Operation[] }) {
+function isActive(state: Operation["state"]) {
+  return state === "queued" || state === "running" || state === "cancelling";
+}
+
+function isResumable(state: Operation["state"]) {
+  return state === "cancelled" || state === "interrupted";
+}
+
+function JobStatus({ state }: { state: Operation["state"] }) {
+  return <span aria-live="polite"><Pill tone={state === "succeeded" ? "green" : state === "failed" ? "red" : state === "cancelled" ? "neutral" : "amber"}>
+    {(state === "running" || state === "cancelling") && <LoaderCircle aria-hidden="true" size={14} className="mr-1.5 motion-safe:animate-spin" />}
+    {statusNames[state]}
+  </Pill></span>;
+}
+
+function JobList({ jobs, refresh = true }: { jobs: Operation[]; refresh?: boolean }) {
   return <section className={card}>
     <div className="border-b border-line px-5 py-4"><h2 className="font-semibold">Letzte Aufträge</h2></div>
-    <AutoRefresh active={jobs.some(({ state }) => state === "queued" || state === "running")} />
+    <AutoRefresh active={refresh && jobs.some(({ state }) => isActive(state))} />
     {jobs.length ? <ul>
       {jobs.slice(0, 12).map((job) => <li key={job.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-3 last:border-b-0">
         <span className="min-w-36 text-sm font-medium">{operationNames[job.kind]}</span>
         <span className="flex-1 font-mono text-xs break-all">{job.repository}</span>
         <span className="text-xs text-muted">{stamp(job.createdAt)}</span>
-        <Pill tone={job.state === "succeeded" ? "green" : job.state === "failed" || job.state === "interrupted" ? "red" : "amber"}>{statusNames[job.state]}</Pill>
+        <JobStatus state={job.state} />
         {job.message && <p className="w-full text-xs text-muted">{job.message}</p>}
       </li>)}
     </ul> : <Blank>Noch keine Aufträge erfasst.</Blank>}
+  </section>;
+}
+
+function MirrorJobs({ jobs, editable }: { jobs: Operation[]; editable: boolean }) {
+  if (!jobs.length) return null;
+  return <section className={`${card} mb-5`}>
+    <h2 className="border-b border-line px-5 py-4 font-semibold">Synchronisierungen</h2>
+    <ul className="max-h-80 divide-y divide-line overflow-auto">
+      {jobs.map(({ id, repository, state }) => <li key={id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+        <Link href={{ pathname: "/mirror", query: { repository } }} className="flex-1 break-all font-mono text-sm text-brand-strong hover:underline">{repository}</Link>
+        <JobStatus state={state} />
+        {editable && (state === "queued" || state === "running") &&
+          <ActionForm action="controlOperation" fields={{ id, command: "cancel" }} label="Abbrechen" danger />}
+        {editable && isResumable(state) &&
+          <ActionForm action="controlOperation" fields={{ id, command: "resume" }} label="Fortsetzen" />}
+      </li>)}
+    </ul>
   </section>;
 }
 
@@ -71,11 +104,16 @@ export function MirrorsView({ repositories, activity, active, editable }: {
   editable: boolean;
 }) {
   const selected = repositories.find((row) => row.name === active) ?? repositories[0];
+  const syncs = (activity.mirrors ?? []).filter(({ state }) => isActive(state) || isResumable(state));
+  const selectedSync = syncs.find(({ repository }) => repository === selected?.name);
+  const hasActiveJobs = syncs.some(({ state }) => isActive(state)) || activity.recent.some(({ state }) => isActive(state));
   return <>
     <Title>Mirror &amp; Snapshots</Title>
+    <AutoRefresh active={editable} intervalMs={hasActiveJobs ? 3500 : 10000} />
+    <MirrorJobs jobs={syncs} editable={editable} />
     {editable && <details className={`${card} mb-5 px-5 py-4`}>
       <summary className="cursor-pointer rounded-sm text-sm font-semibold text-brand-strong"><Plus className="mr-1 inline" size={16} aria-hidden="true" /> Mirror hinzufügen</summary>
-      <div className="mt-4 max-w-2xl"><ActionForm action="mirror" label="Mirror anlegen"><MirrorFields /></ActionForm></div>
+      <div className="mt-4 max-w-2xl"><ActionForm action="mirror" fields={{ sync: "1" }} label="Mirror anlegen und synchronisieren"><MirrorFields /></ActionForm></div>
     </details>}
     <div className="mb-6 grid items-start gap-5 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,3fr)]">
       <section className={card}>
@@ -93,7 +131,8 @@ export function MirrorsView({ repositories, activity, active, editable }: {
             <h2 className="font-mono text-base font-semibold break-all">{selected.name}</h2>
             <p className="mt-1 text-sm text-muted">{formatName(selected.format)}{selected.sourceHost ? ` · ${selected.sourceHost}` : ""}</p>
           </div>
-          {editable && selected.kind === "mirror" && ["Apt", "Yum", "OpenSuSE"].includes(selected.format) &&
+          {selectedSync && <JobStatus state={selectedSync.state} />}
+          {editable && !selectedSync && selected.kind === "mirror" && ["Apt", "Yum", "OpenSuSE"].includes(selected.format) &&
             <ActionForm key={selected.name} action="operation" fields={{ repository: selected.name, kind: "mirror" }} label="Jetzt synchronisieren" />}
         </div>
         <div className="flex flex-wrap items-center gap-2 px-5 py-4">
@@ -126,7 +165,7 @@ export function MirrorsView({ repositories, activity, active, editable }: {
         </div>
       </section>}
     </div>
-    <JobList jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot"].includes(job.kind))} />
+    <JobList refresh={false} jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot"].includes(job.kind))} />
   </>;
 }
 

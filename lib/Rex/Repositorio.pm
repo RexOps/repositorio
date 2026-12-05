@@ -356,6 +356,10 @@ sub mirror {
         type     => BOOLEAN,
         optional => 1,
       },
+      check_cancel => {
+        type     => CODEREF,
+        optional => 1,
+      },
       force => {
         type     => BOOLEAN,
         optional => 1,
@@ -375,6 +379,7 @@ sub mirror {
       type    => $type,
       options => {
         app  => $self,
+        mirror_cancel => $option{check_cancel},
         repo => {
           name => $repo,
           %{ $self->config->{Repository}->{$repo} },

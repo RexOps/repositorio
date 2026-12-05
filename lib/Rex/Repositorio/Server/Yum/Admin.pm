@@ -70,7 +70,8 @@ sub _render_repositories {
     my @tags;
     my $ready = false;
     if (length $local) {
-      $ready = true if -d $app->get_repo_dir(repo => $name);
+      my $root = $app->get_repo_dir(repo => $name);
+      $ready = true if defined $username ? _repository_ready($root, $repo) : -d $root;
       my @candidates = $top_dir
         ? @top_tags
         : _tag_candidates(File::Spec->catdir($config{RepositoryRoot}, $local));
@@ -94,6 +95,20 @@ sub _render_repositories {
   my %payload = (repositories => \@rows);
   $payload{username} = $username if defined $username;
   return $self->render(json => \%payload);
+}
+
+sub _repository_ready {
+  my ($root, $repo) = @_;
+  if (length($repo->{url} // '')) {
+    my $type = $repo->{type} // '';
+    if ($type eq 'Apt') {
+      my $suite = File::Spec->catdir($root, 'dists', $repo->{dist} // '');
+      return -f "$suite/InRelease" || -f "$suite/Release";
+    }
+    return -f "$root/repodata/repomd.xml" if $type eq 'Yum';
+    return -f "$root/repodata/repomd.xml" || -f "$root/content" if $type eq 'OpenSuSE';
+  }
+  return -d $root;
 }
 
 sub _database_config {

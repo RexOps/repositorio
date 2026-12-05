@@ -5,11 +5,19 @@ use warnings;
 use Digest::SHA 'sha256_hex';
 use Encode 'encode_utf8';
 use JSON::XS ();
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Try::Tiny;
 
 # VERSION
 
 use constant SESSION_SECONDS => 8 * 60 * 60;
+
+my $operation_state = q{
+  CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
+    OR (state IN ('running', 'cancelling') AND NOT EXISTS (
+      SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND backend_start = worker_start
+    )) THEN 'interrupted' ELSE state END
+};
 
 sub connect_from_env {
   my ($class) = @_;
@@ -106,11 +114,16 @@ sub import_repositories {
 }
 
 sub create_repository {
-  my ($self, $name, $settings) = @_;
-  return scalar $self->{dbh}->selectrow_array(q{
-    INSERT INTO repositorio_repositories (name, settings) VALUES (?, CAST(? AS jsonb))
-    ON CONFLICT (name) DO NOTHING RETURNING name
-  }, undef, $name, JSON::XS->new->encode($settings));
+  my ($self, $name, $settings, $sync) = @_;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    my ($created) = $dbh->selectrow_array(q{
+      INSERT INTO repositorio_repositories (name, settings) VALUES (?, CAST(? AS jsonb))
+      ON CONFLICT (name) DO NOTHING RETURNING name
+    }, undef, $name, JSON::XS->new->encode($settings));
+    return unless defined $created;
+    return $sync ? $self->_insert_operation($name, 'mirror') : $created;
+  });
 }
 
 sub set_errata_source {
@@ -128,17 +141,57 @@ sub set_errata_source {
 }
 
 sub queue_operation {
+  my ($self, $name, $kind, $resume_id) = @_;
+  return $self->_insert_operation($name, $kind) unless $kind eq 'mirror';
+
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    # Serialize mirror starts for this repository across web workers and hosts.
+    my ($registered) = $dbh->selectrow_array(q{
+      SELECT name FROM repositorio_repositories WHERE name = ? FOR UPDATE
+    }, undef, $name);
+    return unless defined $registered;
+
+    my $latest = $dbh->selectrow_hashref(qq{
+      SELECT id::text, $operation_state AS state FROM repositorio_operations
+       WHERE repository = ? AND kind = 'mirror' ORDER BY repositorio_operations.id DESC LIMIT 1
+    }, undef, $name);
+    return if $latest && $latest->{state} =~ /\A(?:queued|running|cancelling)\z/;
+    return if defined $resume_id && (!$latest || $latest->{id} ne $resume_id
+      || $latest->{state} !~ /\A(?:cancelled|interrupted)\z/);
+    return $self->_insert_operation($name, $kind);
+  });
+}
+
+sub _insert_operation {
   my ($self, $name, $kind) = @_;
   return scalar $self->{dbh}->selectrow_array(q{
     INSERT INTO repositorio_operations (repository, kind) VALUES (?, ?) RETURNING id::text
   }, undef, $name, $kind);
 }
 
+sub mirror_operation_repository {
+  my ($self, $id) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    SELECT repository FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
+  }, undef, $id);
+}
+
+sub cancel_mirror_operation {
+  my ($self, $id) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_operations
+       SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+           finished_at = CASE WHEN state = 'queued' THEN CURRENT_TIMESTAMP END
+     WHERE id = ? AND kind = 'mirror' AND state IN ('queued', 'running') RETURNING state
+  }, undef, $id);
+}
+
 sub fail_operation {
   my ($self, $id, $message) = @_;
   $self->{dbh}->do(q{
     UPDATE repositorio_operations SET state = 'failed', message = ?, finished_at = CURRENT_TIMESTAMP
-     WHERE id = ? AND state IN ('queued', 'running')
+     WHERE id = ? AND state IN ('queued', 'running', 'cancelling')
   }, undef, $message, $id);
 }
 
@@ -150,42 +203,62 @@ sub run_operation {
   }, undef, $name);
   return $self->fail_operation($id, 'Für dieses Repository läuft bereits ein Auftrag.') unless $locked;
 
+  my ($cancelled, $state, $message, $bytes, $error);
   try {
+    my ($claimed) = $dbh->selectrow_array(q{
+      UPDATE repositorio_operations SET state = 'running', worker_pid = pg_backend_pid(),
+        worker_start = (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
+       WHERE id = ? AND state = 'queued' AND created_at >= CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+       RETURNING id
+    }, undef, $id);
+    return unless defined $claimed;
     $dbh->do(q{
       UPDATE repositorio_operations
          SET state = 'failed', message = 'Auftrag unterbrochen.', finished_at = CURRENT_TIMESTAMP
-       WHERE repository = ? AND state = 'running'
-    }, undef, $name);
-    $dbh->do(q{
-      UPDATE repositorio_operations SET state = 'running', worker_pid = pg_backend_pid(),
-        worker_start = (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
-       WHERE id = ?
-    }, undef, $id);
-    my $bytes = $work->();
-    $dbh->do(q{
-      UPDATE repositorio_operations SET state = 'succeeded', bytes = ?, finished_at = CURRENT_TIMESTAMP
-       WHERE id = ?
-    }, undef, $bytes, $id);
+       WHERE repository = ? AND id <> ? AND state IN ('running', 'cancelling')
+    }, undef, $name, $id);
+
+    my $next_check = 0;
+    $bytes = $work->(sub {
+      my ($force) = @_;
+      die "Mirror sync cancelled\n" if $cancelled;
+      my $now = clock_gettime(CLOCK_MONOTONIC);
+      return if !$force && $now < $next_check;
+      $next_check = $now + 1;
+      my ($state) = $dbh->selectrow_array('SELECT state FROM repositorio_operations WHERE id = ?', undef, $id);
+      if (($state // '') eq 'cancelling') {
+        $cancelled = 1;
+        die "Mirror sync cancelled\n";
+      }
+    });
+    $state = 'succeeded';
   } catch {
-    my $error = $_;
-    $self->fail_operation($id, 'Der Auftrag ist fehlgeschlagen. Details stehen im Serverprotokoll.');
-    die $error;
+    $error = $_;
+    $state = $cancelled ? 'cancelled' : 'failed';
+    $message = 'Der Auftrag ist fehlgeschlagen. Details stehen im Serverprotokoll.' unless $cancelled;
   } finally {
-    $dbh->selectrow_array('SELECT pg_advisory_unlock(735980, hashtext(?))', undef, $name);
+    $self->_transaction(sub {
+      $dbh->do(q{
+        UPDATE repositorio_operations SET state = ?, message = ?, bytes = ?, finished_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND state IN ('queued', 'running', 'cancelling')
+      }, undef, $state, $message, $bytes, $id) if defined $state;
+      # A resumable state becomes visible only after the repository lock is released.
+      $dbh->selectrow_array('SELECT pg_advisory_unlock(735980, hashtext(?))', undef, $name);
+    });
   };
+  die $error if defined $error && !$cancelled;
 }
 
 sub operations {
   my ($self) = @_;
   my $dbh = $self->{dbh};
-  my $recent = $dbh->selectall_arrayref(q{
-    SELECT id::text, repository, kind,
-      CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
-        OR (state = 'running' AND NOT EXISTS (
-          SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND backend_start = worker_start
-        )) THEN 'interrupted' ELSE state END AS state,
-      message, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"
-    FROM repositorio_operations ORDER BY id DESC LIMIT 50
+  my $fields = qq{id::text, repository, kind, $operation_state AS state, message,
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
+  my $recent = $dbh->selectall_arrayref(
+    "SELECT $fields FROM repositorio_operations ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
+  my $mirrors = $dbh->selectall_arrayref(qq{
+    SELECT DISTINCT ON (repository) $fields FROM repositorio_operations
+    WHERE kind = 'mirror' ORDER BY repository, repositorio_operations.id DESC
   }, {Slice => {}});
   my $daily = $dbh->selectall_arrayref(q{
     SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day,
@@ -202,7 +275,7 @@ sub operations {
     FROM repositorio_operations WHERE kind = 'storage' AND state = 'succeeded'
     ORDER BY repository, id DESC
   }, {Slice => {}});
-  return {recent => $recent, daily => $daily, storage => $storage};
+  return {recent => $recent, mirrors => $mirrors, daily => $daily, storage => $storage};
 }
 
 sub create_admin {

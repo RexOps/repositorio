@@ -17,13 +17,18 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
   switch (action) {
     case "mirror":
       endpoint = "/mirrors";
-      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem"];
-      message = "Mirror hinzugefügt.";
+      fields = ["name", "url", "type", "arch", "dist", "component", "ecosystem", "sync"];
+      message = "Mirror angelegt. Synchronisierung eingeplant.";
       break;
     case "operation":
       endpoint = "/operations";
       fields = ["repository", "kind", "tag", "source"];
       message = "Auftrag gestartet.";
+      break;
+    case "controlOperation":
+      endpoint = "/operations/control";
+      fields = ["id", "command"];
+      message = form.get("command") === "cancel" ? "Abbruch angefordert." : "Fortsetzung eingeplant.";
       break;
     case "deleteTag":
       endpoint = "/registry/tag";

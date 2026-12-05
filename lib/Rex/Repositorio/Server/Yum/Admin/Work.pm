@@ -31,11 +31,11 @@ sub snapshot_tags {
 }
 
 sub execute {
-  my ($class, $app, $job) = @_;
+  my ($class, $app, $job, $check_cancel) = @_;
   my ($kind, $name, $tag, $source) = @{$job}{qw(kind repository tag source)};
 
   if ($kind eq 'mirror') {
-    $app->mirror(repo => $name, update_files => 1);
+    $app->mirror(repo => $name, update_files => 1, check_cancel => $check_cancel);
   }
   elsif ($kind eq 'osv') {
     $app->update_errata(repo => $name);
