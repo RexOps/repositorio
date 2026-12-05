@@ -6,7 +6,7 @@ use Digest::SHA 'sha256_hex';
 use File::Path 'make_path';
 use File::Temp 'tempdir';
 use IO::Compress::Zip 'zip';
-use JSON::XS 'encode_json';
+use JSON::XS qw(decode_json encode_json);
 use Mojo::IOLoop;
 use Test::Mojo;
 use Test::More;
@@ -342,6 +342,64 @@ is(($wait_for_job->($parallel_id, $finished) // {})->{state}, 'cancelled', 'para
 ok(!-e "$root/head/parallel/pool/a.deb" && !-e "$root/head/parallel/pool/b.deb"
   && !-e "$root/head/parallel/dists/stable/Release", 'cancelled parallel sync published nothing');
 ok(!glob("$root/head/parallel/pool/.download-*"), 'cancelled parallel sync removed both temporary files');
+
+$app->post_ok($operations => json => {repository => 'doomed', kind => 'delete_mirror'})->status_is(401);
+$app->post_ok($operations => $headers => json => {repository => 'missing', kind => 'delete_mirror'})->status_is(404);
+$app->post_ok($operations => $headers => json => {repository => 'apt', kind => 'delete_mirror'})
+  ->status_is(400)->json_is('/error', 'Nur ein Mirror mit Quelladresse kann entfernt werden.');
+
+$app->post_ok("$admin_path/mirrors" => $headers => json => {
+  name => 'doomed', type => 'Yum', url => 'https://packages.example.invalid/doomed',
+})->status_is(201);
+make_path("$root/head/doomed", "$root/kept/doomed");
+open my $doomed_package, '>', "$root/head/doomed/package.rpm" or die $!;
+print {$doomed_package} 'doomed package';
+close $doomed_package or die $!;
+open my $kept_package, '>', "$root/kept/doomed/package.rpm" or die $!;
+print {$kept_package} 'kept snapshot';
+close $kept_package or die $!;
+my $server_config = decode_json($ENV{REPO_CONFIG});
+$server_config->{Repository}->{doomed} = $db->repositories->{doomed};
+$ENV{REPO_CONFIG} = encode_json($server_config);
+
+is($db->import_repositories({
+  outer => {type => 'Yum', local => 'nested', url => 'https://packages.example.invalid/outer'},
+  inner => {type => 'Yum', local => 'nested/child', url => 'https://packages.example.invalid/inner'},
+}), 2, 'imported overlapping mirror paths');
+make_path("$root/head/nested", "$root/head/nested/child");
+$app->post_ok($operations => $headers => json => {repository => 'outer', kind => 'delete_mirror'})
+  ->status_is(409)->json_is('/error', 'Dieser Pfad wird mit einem anderen Repository geteilt.');
+ok(-d "$root/head/nested" && -d "$root/head/nested/child", 'shared mirror paths stay in place');
+
+my $busy_id = $db->queue_operation('doomed', 'storage');
+ok(defined $busy_id, 'queued a job that blocks mirror removal');
+$app->post_ok($operations => $headers => json => {repository => 'doomed', kind => 'delete_mirror'})
+  ->status_is(409)->json_is('/error', 'Für dieses Repository läuft bereits ein Auftrag.');
+ok(-f "$root/head/doomed/package.rpm" && -f "$root/kept/doomed/package.rpm", 'mirror files stay while a job is active');
+$db->fail_operation($busy_id, 'Testauftrag beendet.');
+
+my $removed = $wait_for_operation->({repository => 'doomed', kind => 'delete_mirror'});
+is($removed->{state}, 'succeeded', 'mirror removal completed') or diag explain $removed;
+ok(!-e "$root/head/doomed" && !-e "$root/kept/doomed", 'mirror head and snapshot were removed');
+ok(-f "$root/head/apt/package.deb", 'another repository stays on disk');
+ok(!exists $db->repositories->{doomed}, 'mirror row was deleted');
+ok(!glob("$root/head/.repositorio-deleted-*"), 'temporary mirror directories were removed');
+for (1 .. 50) {
+  last unless exists decode_json($ENV{REPO_CONFIG})->{Repository}->{doomed};
+  Mojo::IOLoop->one_tick;
+  sleep 0.05;
+}
+my $remaining_config = decode_json($ENV{REPO_CONFIG});
+ok(!exists $remaining_config->{Repository}->{doomed}, 'running server config forgets the removed mirror');
+is($remaining_config->{RepositoryRoot}, $root, 'server config keeps the repository root');
+ok(exists $remaining_config->{Repository}->{apt}, 'server config keeps the other repository');
+
+$db->import_repositories({doomed => {type => 'Yum', local => 'doomed', url => 'https://packages.example.invalid/doomed'}});
+ok(!-e "$root/head/doomed", 'retry starts without leftover directories');
+my $removed_again = $wait_for_operation->({repository => 'doomed', kind => 'delete_mirror'});
+is($removed_again->{state}, 'succeeded', 'mirror removal succeeds when the directories are already gone')
+  or diag explain $removed_again;
+ok(!exists $db->repositories->{doomed}, 'a second removal deletes the remaining row');
 
 my $queued_id = $db->queue_operation('resumable', 'mirror');
 $app->post_ok($control => $headers => json => {id => $queued_id, command => 'cancel'})

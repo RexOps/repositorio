@@ -30,7 +30,7 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
     case "operation":
       endpoint = "/operations";
       fields = ["repository", "kind", "tag", "source"];
-      message = "Auftrag gestartet.";
+      message = form.get("kind") === "delete_mirror" ? "Mirror wird entfernt." : "Auftrag gestartet.";
       break;
     case "controlOperation":
       endpoint = "/operations/control";

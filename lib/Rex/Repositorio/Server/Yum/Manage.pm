@@ -3,6 +3,7 @@ package Rex::Repositorio::Server::Yum::Manage;
 use Mojo::Base 'Rex::Repositorio::Server::Yum::Admin';
 use File::Spec;
 use Mojo::IOLoop::Subprocess;
+use JSON::XS ();
 use Mojo::JSON qw(decode_json true false);
 use Mojo::URL;
 use Rex::Repositorio::Errata;
@@ -127,7 +128,7 @@ sub start_operation {
     return $self->_error(404, 'Paket-Repository nicht gefunden.')
       unless $repo && ($repo->{type} // '') ne 'Docker' && length($repo->{local} // '');
     return $self->_error(400, 'Unbekannter Auftrag.')
-      unless defined $kind && $kind =~ /\A(?:mirror|snapshot|delete_snapshot|storage|osv)\z/;
+      unless defined $kind && $kind =~ /\A(?:mirror|snapshot|delete_snapshot|delete_mirror|storage|osv)\z/;
     return $self->_error(400, 'Für dieses Repository ist keine Quelladresse konfiguriert.')
       if $kind eq 'mirror' && !length($repo->{url} // '');
     return $self->_error(400, 'Dieser Pakettyp wird für die Synchronisierung im Admin-Bereich nicht unterstützt.')
@@ -150,9 +151,17 @@ sub start_operation {
         return $self->_error(404, 'Snapshot nicht gefunden.');
       }
     }
+    if ($kind eq 'delete_mirror') {
+      return $self->_error(400, 'Nur ein Mirror mit Quelladresse kann entfernt werden.')
+        unless length($repo->{url} // '');
+      my ($status, $removal_error) = Rex::Repositorio::Server::Yum::Admin::Work->mirror_removal_error($app, $name);
+      return $self->_error($status, $removal_error) if defined $status;
+    }
 
     my $id = $db->queue_operation($name, $kind);
-    return $self->_error(409, 'Für diesen Mirror läuft bereits eine Synchronisierung.') unless defined $id;
+    return $self->_error(409, $kind eq 'delete_mirror'
+      ? 'Für dieses Repository läuft bereits ein Auftrag.'
+      : 'Für diesen Mirror läuft bereits eine Synchronisierung.') unless defined $id;
     $self->_launch_operation($id, $app, {repository => $name, kind => $kind, tag => $tag, source => $source});
     return $self->render(status => 202, json => {id => $id});
   });
@@ -199,9 +208,11 @@ sub _launch_operation {
     my $worker_db = Rex::Repositorio::Database->connect_from_env;
     $worker_db->run_operation($id, $work->{repository}, sub {
       my ($check_cancel) = @_;
-      Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, $check_cancel, sub {
+      my $result = Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, $check_cancel, sub {
         $worker_db->save_operation_progress($id, @_);
       });
+      $worker_db->delete_repository($work->{repository}) if ($work->{kind} // '') eq 'delete_mirror';
+      return $result;
     });
     return 1;
   }, sub {
@@ -210,8 +221,19 @@ sub _launch_operation {
       $error =~ s{(https?://)[^\s/@]+@}{$1 . '[redacted]@'}ge;
       $log->error("Admin operation $id failed: $error");
       eval { Rex::Repositorio::Database->connect_from_env->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
+      return;
     }
+    _forget_repository($work->{repository}) if ($work->{kind} // '') eq 'delete_mirror';
   });
+}
+
+sub _forget_repository {
+  my ($name) = @_;
+  my $config = eval { JSON::XS::decode_json($ENV{REPO_CONFIG} // '') };
+  return unless ref($config) eq 'HASH' && ref($config->{Repository}) eq 'HASH';
+  return unless exists $config->{Repository}->{$name};
+  delete $config->{Repository}->{$name};
+  $ENV{REPO_CONFIG} = JSON::XS::encode_json($config);
 }
 
 sub registry {

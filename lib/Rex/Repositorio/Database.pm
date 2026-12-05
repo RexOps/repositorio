@@ -156,25 +156,51 @@ sub set_mirror_download_settings {
 
 sub queue_operation {
   my ($self, $name, $kind, $resume_id) = @_;
-  return $self->_insert_operation($name, $kind) unless $kind eq 'mirror';
-
   return $self->_transaction(sub {
     my ($dbh) = @_;
-    # Serialize mirror starts for this repository across web workers and hosts.
+    # Serialize operation starts for this repository across web workers and hosts.
     my ($registered) = $dbh->selectrow_array(q{
       SELECT name FROM repositorio_repositories WHERE name = ? FOR UPDATE
     }, undef, $name);
     return unless defined $registered;
 
-    my $latest = $dbh->selectrow_hashref(qq{
-      SELECT id::text, $operation_state AS state FROM repositorio_operations
-       WHERE repository = ? AND kind = 'mirror' ORDER BY repositorio_operations.id DESC LIMIT 1
+    my ($deleting) = $dbh->selectrow_array(qq{
+      SELECT 1 FROM repositorio_operations
+       WHERE repository = ? AND kind = 'delete_mirror'
+         AND ($operation_state) IN ('queued', 'running', 'cancelling')
+       LIMIT 1
     }, undef, $name);
-    return if $latest && $latest->{state} =~ /\A(?:queued|running|cancelling)\z/;
-    return if defined $resume_id && (!$latest || $latest->{id} ne $resume_id
-      || $latest->{state} !~ /\A(?:cancelled|failed|interrupted)\z/);
+    return if $deleting;
+
+    if ($kind eq 'delete_mirror') {
+      my ($active) = $dbh->selectrow_array(qq{
+        SELECT 1 FROM repositorio_operations
+         WHERE repository = ? AND ($operation_state) IN ('queued', 'running', 'cancelling')
+         LIMIT 1
+      }, undef, $name);
+      return if $active;
+      return $self->_insert_operation($name, $kind);
+    }
+
+    if ($kind eq 'mirror') {
+      my $latest = $dbh->selectrow_hashref(qq{
+        SELECT id::text, $operation_state AS state FROM repositorio_operations
+         WHERE repository = ? AND kind = 'mirror' ORDER BY repositorio_operations.id DESC LIMIT 1
+      }, undef, $name);
+      return if $latest && $latest->{state} =~ /\A(?:queued|running|cancelling)\z/;
+      return if defined $resume_id && (!$latest || $latest->{id} ne $resume_id
+        || $latest->{state} !~ /\A(?:cancelled|failed|interrupted)\z/);
+    }
+
     return $self->_insert_operation($name, $kind);
   });
+}
+
+sub delete_repository {
+  my ($self, $name) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    DELETE FROM repositorio_repositories WHERE name = ? RETURNING name
+  }, undef, $name);
 }
 
 sub _insert_operation {

@@ -83,7 +83,7 @@ hours and are revoked when the user signs out.
 
 Run `repositorio --db-init` again when upgrading an existing admin database
 to apply the operation history and download progress schema. Mirror syncs, snapshot creation and
-removal, storage measurements, and OSV imports run in subprocesses of the Perl
+removal, mirror removal, storage measurements, and OSV imports run in subprocesses of the Perl
 server. Their status is shown in the admin UI. The statistics cover mirror runs
 started from the admin UI. Storage is measured on request and counts shared
 hardlinks once per repository.
@@ -94,6 +94,12 @@ Cancellation takes effect at the next safe download checkpoint. Resuming
 reuses complete packages that match the upstream metadata and downloads the
 interrupted file again. The new repository metadata is published only after
 the required downloads succeed.
+
+Removing a mirror deletes its configuration, the current copy, and every snapshot.
+Removal is refused while another job for that repository is still queued or running,
+and it cannot be cancelled once it has started. `repositorio --db-import` can restore
+a definition that is still present in `repositorio.conf`. It does not restore the
+deleted files.
 
 Use **Download-Einstellungen** to choose IPv4, IPv6, or both for a mirror, its
 inactivity timeout in seconds, and how many package files to download at once.

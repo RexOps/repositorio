@@ -16,7 +16,7 @@ const statusNames: Record<Operation["state"], string> = {
 };
 const operationNames: Record<Operation["kind"], string> = {
   mirror: "Synchronisieren", snapshot: "Snapshot erstellen", delete_snapshot: "Snapshot entfernen",
-  storage: "Speicher messen", osv: "OSV importieren",
+  delete_mirror: "Mirror entfernen", storage: "Speicher messen", osv: "OSV importieren",
 };
 const mirrorPhases: Record<NonNullable<MirrorOperation["progress"]>["phase"], string> = {
   metadata: "Repository-Metadaten laden",
@@ -252,9 +252,21 @@ export function MirrorsView({ repositories, activity, active, editable }: {
             </li>)}
           </ul> : <p className="mt-2 text-sm text-muted">Keine Snapshots vorhanden.</p>}
         </div>
+        {editable && selected.kind === "mirror" && <div className="border-t border-line px-5 py-4">
+          <details key={selected.name}>
+            <summary className="cursor-pointer rounded-sm text-red-800">Mirror entfernen …</summary>
+            <div className="mt-3 max-w-xl">
+              <p className="mb-3 text-sm text-muted">
+                Entfernt die Konfiguration, den laufenden Stand und alle Snapshots. Der Vorgang kann nicht abgebrochen werden.
+                {selectedSync && isActive(selectedSync.state) && " Brich die laufende Synchronisierung zuerst ab."}
+              </p>
+              <ActionForm action="operation" fields={{ repository: selected.name, kind: "delete_mirror" }} label="Mirror endgültig entfernen" danger />
+            </div>
+          </details>
+        </div>}
       </section>}
     </div>
-    <JobList refresh={false} mirrorDetails jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot"].includes(job.kind))} />
+    <JobList refresh={false} mirrorDetails jobs={activity.recent.filter((job) => ["mirror", "snapshot", "delete_snapshot", "delete_mirror"].includes(job.kind))} />
   </>;
 }
 

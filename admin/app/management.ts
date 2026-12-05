@@ -3,7 +3,7 @@ import { requestAdmin, type AdminEndpoint } from "./admin-api";
 export type Operation = {
   id: string;
   repository: string;
-  kind: "mirror" | "snapshot" | "delete_snapshot" | "storage" | "osv";
+  kind: "mirror" | "snapshot" | "delete_snapshot" | "delete_mirror" | "storage" | "osv";
   state: "queued" | "running" | "cancelling" | "cancelled" | "succeeded" | "failed" | "interrupted";
   message: string | null;
   createdAt: string;
