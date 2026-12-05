@@ -27,6 +27,22 @@ sub mirror {
   $self->_mirror_yast( $url, $repo_dir, \%option );
 }
 
+sub _errata_rpm_dir {
+  my ( $self, $tag ) = @_;
+  my $repo_dir = $self->SUPER::_errata_rpm_dir($tag);
+  return $repo_dir if -f "$repo_dir/repodata/repomd.xml";
+  my $data_dir = 'suse';
+  if ( -f "$repo_dir/content" ) {
+    open my $content, '<', "$repo_dir/content" or confess "Cannot read YaST content: $!";
+    while (my $line = <$content>) {
+      my ($path) = $line =~ /\A\s*DATADIR\s+(\S+)/;
+      $data_dir = $self->_mirror_relative_path($path) if defined $path;
+    }
+    close $content or confess "Cannot finish reading YaST content: $!";
+  }
+  return "$repo_dir/$data_dir";
+}
+
 sub _mirror_yast {
   my ( $self, $url, $repo_dir, $option ) = @_;
   $self->app->logger->notice("Downloading YaST metadata from $url...");

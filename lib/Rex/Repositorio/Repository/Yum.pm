@@ -196,6 +196,111 @@ sub _open_rpm_metadata {
   return $fh;
 }
 
+sub _errata_rpm_dir {
+  my ( $self, $tag ) = @_;
+  return $self->app->get_repo_dir( repo => $self->repo->{name}, tag => $tag );
+}
+
+sub errata_inventory {
+  my ( $self, $tag, $name, $arch ) = @_;
+  my $repo_dir = $self->_errata_rpm_dir($tag);
+  my $manifest = "$repo_dir/repodata/repomd.xml";
+  return {} unless -f $manifest;
+  my $entries = $self->_read_repomd($manifest);
+  my %inventory;
+  for my $entry (@$entries) {
+    my $file = "$repo_dir/$entry->{file}";
+    next unless $entry->{type} eq 'primary' || $entry->{type} eq 'updateinfo';
+    next unless $self->_mirror_file_matches($file, $entry);
+    if ($entry->{type} eq 'primary') {
+      $inventory{packages} = _rpm_errata_packages($file, $repo_dir, $name, $arch);
+    }
+    else {
+      $inventory{updates} = _rpm_errata_updates($file, $name, $arch);
+    }
+  }
+  return \%inventory;
+}
+
+sub _rpm_errata_packages {
+  my ( $file, $repo_dir, $name, $arch ) = @_;
+  my @packages;
+  _read_errata_xml($file, 'metadata', 'package', sub {
+    my ($node) = @_;
+    return unless ($node->findvalue('./*[local-name()="name"]')) eq $name;
+    my $package_arch = $node->findvalue('./*[local-name()="arch"]');
+    return unless $package_arch eq $arch || $package_arch eq 'noarch';
+    my ($version) = $node->getChildrenByLocalName('version');
+    return unless $version;
+    my $evr = _rpm_evr($version);
+    my ($source, $source_version) = $node->findvalue('.//*[local-name()="sourcerpm"]')
+      =~ /\A(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm\z/;
+    # A source RPM filename carries no epoch. Its binary normally carries the same epoch.
+    $source_version = "$1:$source_version" if defined $source_version && $evr =~ /\A([0-9]+):/;
+    my ($location) = $node->getChildrenByLocalName('location');
+    push @packages, {
+      version => $evr, source => $source, source_version => $source_version, arch => $package_arch,
+      mirrored => $location && -f "$repo_dir/" . __PACKAGE__->_mirror_relative_path($location->getAttribute('href')),
+    };
+  });
+  return \@packages;
+}
+
+sub _rpm_errata_updates {
+  my ( $file, $name, $arch ) = @_;
+  my @updates;
+  _read_errata_xml($file, 'updates', 'update', sub {
+    my ($node) = @_;
+    my %versions;
+    for my $package ($node->findnodes('./*[local-name()="pkglist"]/*[local-name()="collection"]/*[local-name()="package"]')) {
+      next unless $package->getAttribute('name') eq $name;
+      my $package_arch = $package->getAttribute('arch');
+      next unless $package_arch eq $arch || $package_arch eq 'noarch';
+      $versions{_rpm_evr($package)} = 1;
+    }
+    return unless %versions;
+    my $id = $node->findvalue('./*[local-name()="id"]');
+    my @references = map {
+      +{ type => $_->getAttribute('type'), id => $_->getAttribute('id'), url => $_->getAttribute('href') }
+    } $node->findnodes('./*[local-name()="references"]/*[local-name()="reference"]');
+    push @updates, map {
+      +{ id => $id, advisory_name => $id, synopsis => $node->findvalue('./*[local-name()="title"]'),
+        type => $node->getAttribute('type') // '', severity => $node->findvalue('./*[local-name()="severity"]'),
+        references => \@references, fix_version => $_,
+        aliases => [ map { $_->{id} } grep { lc($_->{type}) eq 'cve' && $_->{id} } @references ],
+        source => 'updateinfo' }
+    } sort keys %versions;
+  });
+  return \@updates;
+}
+
+sub _rpm_evr {
+  my ($node) = @_;
+  my $epoch = $node->getAttribute('epoch') || 0;
+  my $version = $node->getAttribute('ver') // $node->getAttribute('version') // '';
+  my $release = $node->getAttribute('rel') // $node->getAttribute('release') // '';
+  return ($epoch eq '0' ? '' : "$epoch:") . $version . '-' . $release;
+}
+
+sub _read_errata_xml {
+  my ( $file, $root, $element, $visit ) = @_;
+  my $input = _open_rpm_metadata($file);
+  my $reader = XML::LibXML::Reader->new( IO => $input, %xml_options )
+    or confess "Cannot read RPM metadata $file";
+  my ( $status, $root_seen );
+  while ( ($status = $reader->read) > 0 ) {
+    next unless $reader->nodeType == XML_READER_TYPE_ELEMENT;
+    if ($reader->depth == 0) {
+      confess "Invalid RPM metadata root in $file" unless $reader->localName eq $root;
+      $root_seen = 1;
+    }
+    $visit->($reader->copyCurrentNode(1)) if $reader->depth == 1 && $reader->localName eq $element;
+  }
+  confess "Invalid RPM metadata $file" unless $status == 0 && $root_seen;
+  $reader->close;
+  close $input or confess "Cannot finish reading RPM metadata $file: " . ($? || $!);
+}
+
 sub _rpm_size {
   my ( $size, $file ) = @_;
   $size =~ s/\A\s+|\s+\z//g if defined $size;
