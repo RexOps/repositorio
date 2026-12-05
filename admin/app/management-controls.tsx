@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useState, type ReactNode } from "react";
 import { runAdminAction } from "./management-actions";
+import { initialMirrorDraft, mirrorPresetGroups, mirrorPresets, type MirrorDraft } from "./mirror-presets";
 import type { Repository } from "./repositories";
 
 export function ActionForm({ action, fields, label, children, danger }: {
@@ -73,20 +74,48 @@ export function SourceFields({ format, configured, ecosystem }: { format: string
 }
 
 export function MirrorFields() {
-  const [type, setType] = useState("Apt");
+  const [presetName, setPresetName] = useState("");
+  const [draft, setDraft] = useState(initialMirrorDraft);
+
+  function choosePreset(name: string) {
+    setPresetName(name);
+    const preset = mirrorPresets.find((item) => item.name === name);
+    setDraft(preset ? {
+      ...initialMirrorDraft,
+      name: preset.name,
+      type: preset.type,
+      url: preset.url,
+      dist: preset.type === "Apt" ? preset.dist : "",
+    } : initialMirrorDraft);
+  }
+
+  function updateField(field: keyof MirrorDraft, value: string) {
+    setDraft((current) => ({ ...current, [field]: value }));
+  }
+
   return (
     <>
+      <Field label="Distributionsvorlage">
+        <select value={presetName} onChange={(event) => choosePreset(event.target.value)} className={inputClass}>
+          <option value="">Eigene Quelle (manuell)</option>
+          {mirrorPresetGroups.map(({ label, presets }) => (
+            <optgroup key={label} label={label}>
+              {presets.map((preset) => <option key={preset.name} value={preset.name}>{preset.label}</option>)}
+            </optgroup>
+          ))}
+        </select>
+      </Field>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Name"><input name="name" required maxLength={100} pattern="[a-z0-9][a-z0-9_.\-]*" className={inputClass} /></Field>
-        <Field label="Paketformat"><select name="type" className={inputClass} value={type} onChange={(event) => setType(event.target.value)}>
+        <Field label="Name"><input name="name" value={draft.name} onChange={(event) => updateField("name", event.target.value)} required maxLength={100} pattern="[a-z0-9][a-z0-9_.\-]*" className={inputClass} /></Field>
+        <Field label="Paketformat"><select name="type" className={inputClass} value={draft.type} onChange={(event) => updateField("type", event.target.value)}>
           <option value="Apt">APT</option><option value="Yum">YUM</option><option value="OpenSuSE">openSUSE</option>
         </select></Field>
       </div>
-      <Field label="Quell-URL"><input type="url" name="url" required maxLength={2048} placeholder="https://packages.example.invalid/" className={inputClass} /></Field>
-      {type === "Apt" && <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Distribution"><input name="dist" required placeholder="stable" className={inputClass} /></Field>
-        <Field label="Komponente"><input name="component" required defaultValue="main" className={inputClass} /></Field>
-        <Field label="Architektur"><input name="arch" required defaultValue="amd64" className={inputClass} /></Field>
+      <Field label="Quell-URL"><input type="url" name="url" value={draft.url} onChange={(event) => updateField("url", event.target.value)} required maxLength={2048} placeholder="https://packages.example.invalid/" className={inputClass} /></Field>
+      {draft.type === "Apt" && <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Distribution"><input name="dist" value={draft.dist} onChange={(event) => updateField("dist", event.target.value)} required placeholder="stable" className={inputClass} /></Field>
+        <Field label="Komponente"><input name="component" value={draft.component} onChange={(event) => updateField("component", event.target.value)} required className={inputClass} /></Field>
+        <Field label="Architektur"><input name="arch" value={draft.arch} onChange={(event) => updateField("arch", event.target.value)} required className={inputClass} /></Field>
       </div>}
       <Field label="OSV-Ökosystem (optional)"><input name="ecosystem" placeholder="Debian:13" className={inputClass} /></Field>
     </>
