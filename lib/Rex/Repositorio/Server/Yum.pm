@@ -53,6 +53,8 @@ sub startup {
       $admin->get('/registry')->to('manage#registry');
       $admin->delete('/registry/tag')->to('manage#delete_registry_tag');
       $admin->get('/security')->to('manage#security');
+      $admin->get('/security/catalog')->to('manage#security_catalog');
+      $admin->post('/security/catalog')->to('manage#refresh_security_catalog');
       $admin->put('/security/source')->to('manage#update_security_source');
       $admin->get('/infrastructure')->to('infrastructure#overview');
       $admin->post('/infrastructure/nodes')->to('infrastructure#save_node');

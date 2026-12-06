@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Folder, Network, Server, ShieldCheck, Upload, Workflow } from "lucide-react";
+import { ArrowRight, Folder, Network, Package, Server, ShieldCheck, Upload, Workflow } from "lucide-react";
 import { RescanForm, UploadForm } from "./forms";
 import {
   type ImportDetails, type InfraNode, type Infrastructure, type Severity, hierarchy, scanSummary, severityLabels, severities,
@@ -27,30 +27,32 @@ function Overview({ data, tree, scans, environment, editable }: {
   const [scanStatus, setScanStatus] = useState("");
   const groups = tree.children.get(null) ?? [];
   const systems = data.nodes.filter(node => node.kind === "system");
+  const entries = data.nodes.filter(node => node.kind === "system" || node.kind === "project");
   const environments = [...new Set(systems.flatMap(node => node.environment ? [node.environment] : []))].sort();
   const q = query.trim().toLocaleLowerCase();
-  const inventory = systems.flatMap(system => {
-    if ((group && group !== system.parentId) || (selectedEnvironment && selectedEnvironment !== system.environment)) return [];
-    const services = tree.children.get(system.id) ?? [];
-    const owner = tree.byId.get(system.parentId ?? "")?.name ?? "";
-    const summary = scanSummary([system, ...services], scans);
-    if (q && ![system.name, owner, ...services.map(item => item.name), ...summary.cves.map(item => item.id)].some(value => value.toLocaleLowerCase().includes(q))) return [];
+  const inventory = entries.flatMap(node => {
+    if ((group && group !== node.parentId) || (selectedEnvironment && selectedEnvironment !== node.environment)) return [];
+    const services = tree.children.get(node.id) ?? [];
+    const owner = tree.byId.get(node.parentId ?? "")?.name ?? "";
+    const summary = scanSummary([node, ...services], scans);
+    if (q && ![node.name, owner, ...services.map(item => item.name), ...summary.cves.map(item => item.id)].some(value => value.toLocaleLowerCase().includes(q))) return [];
     if (severity && !summary.cves.some(cve => cve.severity === severity)) return [];
     const status = summary.scanned === summary.total ? "complete" : summary.scanned ? "partial" : "missing";
     if (scanStatus && status !== scanStatus) return [];
-    return [{ system, services, owner, summary }];
+    return [{ node, services, owner, summary }];
   });
-  const targets = inventory.flatMap(({ system, services }) => [system, ...services]);
+  const targets = inventory.flatMap(({ node, services }) => [node, ...services]);
   const summary = scanSummary(targets, scans);
   const filtered = Boolean(q || group || selectedEnvironment || severity || scanStatus);
   const counts = [
-    { label: "Gruppen", number: filtered ? new Set(inventory.map(row => row.system.parentId)).size : groups.length, icon: Folder },
-    { label: "Systeme", number: inventory.length, icon: Server },
+    { label: "Gruppen", number: filtered ? new Set(inventory.map(row => row.node.parentId)).size : groups.length, icon: Folder },
+    { label: "Systeme", number: inventory.filter(row => row.node.kind === "system").length, icon: Server },
     { label: "Dienste", number: summary.services, icon: Workflow },
+    { label: "Softwareprojekte", number: inventory.filter(row => row.node.kind === "project").length, icon: Package },
     { label: "Dienste gescannt", number: `${summary.scannedServices} von ${summary.services}`, icon: ShieldCheck },
   ];
   return <section className="grid gap-5">
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-5">
       {counts.map(({ label, number, icon: Icon }) => <article key={label} className={`${panel} flex items-center justify-between gap-2 p-4`}>
         <div><p className="text-sm text-muted">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{number}</p></div>
         <span className="rounded-md bg-mint p-2 text-brand-strong"><Icon size={20} aria-hidden="true" /></span>
@@ -64,9 +66,9 @@ function Overview({ data, tree, scans, environment, editable }: {
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_250px]">
       <section className={`${panel} min-w-0`}>
         <div className="border-b border-line p-4">
-          <h2 className="mb-3 font-semibold">Systeminventar</h2>
+          <h2 className="mb-3 font-semibold">Systeme und Softwareprojekte</h2>
           <div className="flex flex-wrap items-end gap-2">
-            <Labeled name="Suche"><input className={field} type="search" placeholder="System, Dienst oder CVE" value={query} onChange={event => setQuery(event.target.value)} /></Labeled>
+            <Labeled name="Suche"><input className={field} type="search" placeholder="Name oder CVE" value={query} onChange={event => setQuery(event.target.value)} /></Labeled>
             <Labeled name="Gruppe"><select className={field} value={group} onChange={event => setGroup(event.target.value)}>
               <option value="">Alle Gruppen</option>{groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
             </select></Labeled>
@@ -84,14 +86,14 @@ function Overview({ data, tree, scans, environment, editable }: {
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-left text-sm">
             <thead className="bg-canvas text-muted"><tr>
-              <th className="px-4 py-3 font-medium">System</th><th className="px-3 py-3 font-medium">Gruppe</th>
+              <th className="px-4 py-3 font-medium">System / Projekt</th><th className="px-3 py-3 font-medium">Gruppe</th>
               <th className="px-3 py-3 font-medium">Dienste</th><th className="px-3 py-3 font-medium">CVEs / Scanstatus</th>
             </tr></thead>
             <tbody className="divide-y divide-line">
-              {inventory.map(({ system, services, owner, summary }) => <tr key={system.id}>
-                <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "tree", nodeId: system.id })}
-                  className={`${textLink} break-all font-mono`}>{system.name}</Link>
-                  <p className="mt-1 text-xs text-muted">{system.environment}</p></td>
+              {inventory.map(({ node, services, owner, summary }) => <tr key={node.id}>
+                <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "tree", nodeId: node.id, view: node.kind === "project" ? "packages" : "tree" })}
+                  className={`${textLink} break-all font-mono`}>{node.name}</Link>
+                  <p className="mt-1 text-xs text-muted">{node.environment ?? "Softwareprojekt"}</p></td>
                 <td className="px-3 py-3 align-top">{owner}</td>
                 <td className="px-3 py-3 align-top"><ul className="space-y-1">
                   {services.map(service => <li key={service.id}><Link href={infraPath({ tab: "tree", nodeId: service.id, view: "packages" })}
@@ -104,8 +106,8 @@ function Overview({ data, tree, scans, environment, editable }: {
           </table>
         </div>
         {!inventory.length && <div className="p-5 text-sm text-muted">
-          {systems.length ? "Keine Systeme entsprechen diesen Filtern." : "Es sind noch keine Systeme erfasst."}
-          {!systems.length && editable && <Link className={`${textLink} ml-2`} href={infraPath({ tab: "tree", view: "manage" })}>Gruppen und Systeme anlegen</Link>}
+          {entries.length ? "Keine Systeme oder Projekte entsprechen diesen Filtern." : "Es sind noch keine Systeme oder Projekte erfasst."}
+          {!entries.length && editable && <Link className={`${textLink} ml-2`} href={infraPath({ tab: "tree", view: "manage" })}>Gruppen und Einträge anlegen</Link>}
         </div>}
       </section>
       <aside className={`${panel} grid gap-3 p-4`}>

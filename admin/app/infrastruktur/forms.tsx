@@ -1,19 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { ArrowRight, Upload, X } from "lucide-react";
 import { deleteLink, rescan, saveLink, saveNode, uploadSbom } from "./actions";
 import {
   type Impact, type InfraLink, type InfraNode, type NodeKind, type Relationship,
-  impactLabels, nodeLabels, relationshipLabels,
+  impactLabels, isRuntimeNode, nodeLabels, relationshipLabels,
 } from "./model";
-import { ActionForm, button, field, infraPath, Labeled, nodePath, panel, primary, textLink } from "./ui";
+import { ActionForm, button, field, Labeled, nodePath, panel, primary } from "./ui";
 
 export function NodeForm({ kind, nodes, node, defaultParent }: {
   kind: NodeKind; nodes: InfraNode[]; node?: InfraNode; defaultParent?: string;
 }) {
-  const parents = nodes.filter(item => item.kind === (kind === "system" ? "group" : "system"));
+  const parents = nodes.filter(item => item.kind === (kind === "service" ? "system" : "group"));
   return <section className={`${panel} p-4`}>
     <h3 className="mb-3 font-semibold">{node ? `${nodeLabels[kind]} bearbeiten` : `${nodeLabels[kind]} anlegen`}</h3>
     <ActionForm action={saveNode} className="grid gap-3">
@@ -21,7 +20,7 @@ export function NodeForm({ kind, nodes, node, defaultParent }: {
         {node && <input type="hidden" name="id" value={node.id} />}
         <input type="hidden" name="kind" value={kind} />
         <Labeled name="Name"><input className={field} name="name" required maxLength={120} defaultValue={node?.name} /></Labeled>
-        {kind !== "group" && <Labeled name={kind === "system" ? "Gruppe" : "System"}>
+        {kind !== "group" && <Labeled name={kind === "service" ? "System" : "Gruppe"}>
           <select className={field} name="parentId" defaultValue={node?.parentId ?? defaultParent ?? ""} required>
             <option value="" disabled>Bitte wählen</option>
             {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
@@ -41,7 +40,7 @@ export function NodeForm({ kind, nodes, node, defaultParent }: {
 export function LinkForm({ nodes, sourceId, link, onClose }: {
   nodes: InfraNode[]; sourceId?: string; link?: InfraLink; onClose: () => void;
 }) {
-  const options = nodes.filter(node => node.kind !== "group");
+  const options = nodes.filter(isRuntimeNode);
   const byId = new Map(nodes.map(node => [node.id, node]));
   const [source, setSource] = useState(link?.sourceId ?? sourceId ?? "");
   const [target, setTarget] = useState(link?.targetId ?? "");
@@ -108,91 +107,117 @@ export function RescanForm({ id, label = "Erneut scannen" }: { id: string; label
   </ActionForm>;
 }
 
+type UploadKind = Exclude<NodeKind, "group">;
+
 export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defaultTarget?: string }) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const initial = defaultTarget ? byId.get(defaultTarget) : undefined;
-  const initialSystem = initial?.kind === "service" ? byId.get(initial.parentId ?? "") : initial;
-  const [kind, setKind] = useState<"system" | "service">(initial?.kind === "system" ? "system" : "service");
-  const [group, setGroup] = useState(initialSystem?.parentId ?? "");
+  const initialSystem = initial?.kind === "service" ? byId.get(initial.parentId ?? "") : initial?.kind === "system" ? initial : undefined;
+  const groups = nodes.filter(node => node.kind === "group");
+  const [kind, setKind] = useState<UploadKind>(initial && initial.kind !== "group" ? initial.kind : "system");
+  const [group, setGroup] = useState(initial?.kind === "group" ? initial.id : initialSystem?.parentId ?? initial?.parentId ?? "");
   const [system, setSystem] = useState(initialSystem?.id ?? "");
   const [service, setService] = useState(initial?.kind === "service" ? initial.id : "");
+  const [project, setProject] = useState(initial?.kind === "project" ? initial.id : "");
   const [file, setFile] = useState<File>();
   const [input, setInput] = useState<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  const target = kind === "system" ? system : service;
+  const target = { system, service, project }[kind];
   const tooLarge = Boolean(file && file.size > 10 * 1024 * 1024);
-  return <ActionForm action={uploadSbom} onReset={() => setFile(undefined)} className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">
-    {pending => <>
-      <div className="grid gap-4">
-        <section className={`${panel} p-5`}>
-          <h2 className="mb-3 font-semibold">Datei wählen</h2>
-          <label className={`grid cursor-pointer justify-items-center gap-2 rounded-lg border border-dashed p-6 text-center ${dragging ? "border-brand bg-mint" : "border-line bg-canvas"}`}
-            onDragOver={event => { event.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={event => {
-              event.preventDefault();
-              setDragging(false);
-              const dropped = event.dataTransfer.files[0];
-              if (!dropped || !input) return;
-              const transfer = new DataTransfer();
-              transfer.items.add(dropped);
-              input.files = transfer.files;
-              setFile(dropped);
-            }}>
-            <Upload size={23} className="text-brand-strong" aria-hidden="true" />
-            <span className="font-medium">SBOM hierher ziehen oder Datei auswählen</span>
-            <span className="text-sm text-muted">CycloneDX-JSON oder SPDX 2.x (.spdx, .spdx.json), bis 10 MiB</span>
-            <input ref={setInput} name="sbom" type="file" accept=".json,.cdx,.spdx" className="max-w-full text-sm file:mr-2 file:rounded file:border-0 file:bg-mint file:px-3 file:py-2"
-              onChange={event => setFile(event.target.files?.[0])} required />
-          </label>
-          {tooLarge && <p role="alert" className="mt-2 text-sm text-red-800">Die Datei überschreitet 10 MiB.</p>}
+  return <>
+    <p className="text-sm text-muted">Importiere SBOMs für Systeme mit beliebigen Paketquellen, für Dienste und für selbst entwickelte Software.</p>
+    <ActionForm action={uploadSbom} onReset={() => setFile(undefined)} className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">
+      {pending => <>
+        <div className="grid gap-4">
+          <section className={`${panel} p-5`}>
+            <h2 className="mb-3 font-semibold">Datei wählen</h2>
+            <label className={`grid cursor-pointer justify-items-center gap-2 rounded-lg border border-dashed p-6 text-center ${dragging ? "border-brand bg-mint" : "border-line bg-canvas"}`}
+              onDragOver={event => { event.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={event => {
+                event.preventDefault();
+                setDragging(false);
+                const dropped = event.dataTransfer.files[0];
+                if (!dropped || !input) return;
+                const transfer = new DataTransfer();
+                transfer.items.add(dropped);
+                input.files = transfer.files;
+                setFile(dropped);
+              }}>
+              <Upload size={23} className="text-brand-strong" aria-hidden="true" />
+              <span className="font-medium">SBOM hierher ziehen oder Datei auswählen</span>
+              <span className="text-sm text-muted">CycloneDX-JSON oder SPDX 2.x (.spdx, .spdx.json), bis 10 MiB</span>
+              <input ref={setInput} name="sbom" type="file" accept=".json,.cdx,.spdx" className="max-w-full text-sm file:mr-2 file:rounded file:border-0 file:bg-mint file:px-3 file:py-2"
+                onChange={event => setFile(event.target.files?.[0])} required />
+            </label>
+            {tooLarge && <p role="alert" className="mt-2 text-sm text-red-800">Die Datei überschreitet 10 MiB.</p>}
+          </section>
+          <section className={`${panel} p-5`}>
+            <h2 className="mb-3 font-semibold">Zuordnen</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Labeled name="Zieltyp">
+                <select className={field} value={kind} onChange={event => setKind(event.target.value as UploadKind)}>
+                  <option value="system">System</option><option value="service">Dienst</option><option value="project">Softwareprojekt</option>
+                </select>
+              </Labeled>
+              <Labeled name="Gruppe">
+                <select className={field} value={group} required onChange={event => { setGroup(event.target.value); setSystem(""); setService(""); setProject(""); }}>
+                  <option value="">Gruppe wählen</option>
+                  {groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </select>
+              </Labeled>
+              {kind !== "project" && <Labeled name="System">
+                <select className={field} value={system} required onChange={event => { setSystem(event.target.value); setService(""); }}>
+                  <option value="">System wählen</option>
+                  {nodes.filter(node => node.kind === "system" && node.parentId === group).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </select>
+              </Labeled>}
+              {kind === "project" && <Labeled name="Softwareprojekt">
+                <select className={field} value={project} required onChange={event => setProject(event.target.value)}>
+                  <option value="">Projekt wählen</option>
+                  {nodes.filter(node => node.kind === "project" && node.parentId === group).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </select>
+              </Labeled>}
+              {kind === "service" && <Labeled name="Dienst">
+                <select className={field} value={service} required onChange={event => setService(event.target.value)}>
+                  <option value="">Dienst wählen</option>
+                  {nodes.filter(node => node.kind === "service" && node.parentId === system).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </select>
+              </Labeled>}
+            </div>
+          </section>
+        </div>
+        <section className={`${panel} self-start p-5`}>
+          <h2 className="mb-3 font-semibold">Importvorschau</h2>
+          <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
+            <dt className="text-muted">Datei</dt><dd className="break-all font-mono">{file?.name ?? "—"}</dd>
+            <dt className="text-muted">Größe</dt><dd>{file ? `${(file.size / 1024).toFixed(1)} KiB` : "—"}</dd>
+            <dt className="text-muted">Ziel</dt><dd className="break-all font-mono">{byId.get(target)?.name ?? "—"}</dd>
+          </dl>
+          <input name="target" type="hidden" value={target} />
+          <button className={primary} disabled={pending || !file || !target || tooLarge}>{pending ? "Importiert …" : "Importieren und scannen"}</button>
         </section>
-        <section className={`${panel} p-5`}>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">Zuordnen</h2>
-            <Link href={infraPath({ tab: "tree", view: "manage" })} className={`${textLink} text-sm`}>System oder Dienst anlegen</Link>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Labeled name="Zieltyp">
-              <select className={field} value={kind} onChange={event => setKind(event.target.value as "system" | "service")}>
-                <option value="service">Dienst</option><option value="system">System</option>
-              </select>
-            </Labeled>
-            <Labeled name="Gruppe">
-              <select className={field} value={group} required onChange={event => { setGroup(event.target.value); setSystem(""); setService(""); }}>
-                <option value="">Gruppe wählen</option>
-                {nodes.filter(node => node.kind === "group").map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </select>
-            </Labeled>
-            <Labeled name="System">
-              <select className={field} value={system} required onChange={event => { setSystem(event.target.value); setService(""); }}>
-                <option value="">System wählen</option>
-                {nodes.filter(node => node.kind === "system" && node.parentId === group).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </select>
-            </Labeled>
-            {kind === "service" && <Labeled name="Dienst">
-              <select className={field} value={service} required onChange={event => setService(event.target.value)}>
-                <option value="">Dienst wählen</option>
-                {nodes.filter(node => node.kind === "service" && node.parentId === system).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </select>
-            </Labeled>}
-          </div>
-        </section>
+      </>}
+    </ActionForm>
+    <details className={`${panel} p-4`}>
+      <summary className="cursor-pointer font-medium">{nodeLabels[kind]} als Importziel anlegen</summary>
+      <div className="mt-3 grid items-start gap-3 md:grid-cols-2">
+        {!groups.length && <NodeForm kind="group" nodes={nodes} />}
+        {kind === "service" && !nodes.some(node => node.kind === "system" && (!group || node.parentId === group)) && <NodeForm kind="system" nodes={nodes} defaultParent={group} key={group} />}
+        <NodeForm kind={kind} nodes={nodes} defaultParent={kind === "service" ? system : group} key={`${kind}:${group}:${system}`} />
       </div>
-      <section className={`${panel} self-start p-5`}>
-        <h2 className="mb-3 font-semibold">Importvorschau</h2>
-        <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
-          <dt className="text-muted">Datei</dt><dd className="break-all font-mono">{file?.name ?? "—"}</dd>
-          <dt className="text-muted">Größe</dt><dd>{file ? `${(file.size / 1024).toFixed(1)} KiB` : "—"}</dd>
-          <dt className="text-muted">Ziel</dt><dd className="break-all font-mono">{byId.get(target)?.name ?? "—"}</dd>
-        </dl>
-        <input name="target" type="hidden" value={target} />
-        <button className={primary} disabled={pending || !file || !target || tooLarge}>{pending ? "Importiert …" : "Importieren und scannen"}</button>
-      </section>
-      <details className={`${panel} p-4`}>
-        <summary className="cursor-pointer font-medium">Trivy-Export anzeigen</summary>
-        <pre className="mt-3 overflow-x-auto rounded bg-canvas p-3 text-xs">trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4</pre>
-      </details>
-    </>}
-  </ActionForm>;
+    </details>
+    <details className={`${panel} p-4`}>
+      <summary className="cursor-pointer font-medium">SBOM mit Trivy erzeugen</summary>
+      {[
+        ["Aus einem Projektverzeichnis", "trivy fs --format cyclonedx --output projekt.cdx.json ."],
+        ["Mit Entwicklungsabhängigkeiten (npm, Yarn, Gradle)", "trivy fs --include-dev-deps --format cyclonedx --output projekt-dev.cdx.json ."],
+        ["Aus einem Container-Image", "trivy image --format cyclonedx --output image.cdx.json checkout-api:1.8.4"],
+        ["Aus dem Dateisystem eines Hosts", "trivy rootfs --format cyclonedx --output system.cdx.json /"],
+      ].map(([label, command]) => <div key={label} className="mt-3">
+        <p className="text-sm text-muted">{label}</p>
+        <pre className="mt-1 overflow-x-auto rounded bg-canvas p-3 text-xs">{command}</pre>
+      </div>)}
+    </details>
+  </>;
 }

@@ -49,6 +49,11 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
       method = "PUT";
       message = "Datenquelle gespeichert.";
       break;
+    case "osvCatalog":
+      endpoint = "/security/catalog";
+      fields = ["ecosystem"];
+      message = "OSV-Download eingeplant.";
+      break;
     default:
       return { error: "Unbekannte Aktion." };
   }

@@ -146,9 +146,14 @@ checked existing files. Metadata and optional installer images are counted in
 transferred bytes and stay sequential.
 
 The registry screen uses the existing OCI store. It shows tags and manifests and
-can remove a specific tag while preserving the manifest and other tags. The
-CVE/OSV screen checks a package version against the selected local stand and
-supports configuring and refreshing OSV sources.
+can remove a specific tag while preserving the manifest and other tags.
+
+Under **CVE / OSV → OSV-Katalog**, download and update OSV advisories for
+distributions and package ecosystems such as Debian, Ubuntu, Maven, Go, and
+npm. No mirror is required. Search the downloaded data by package name and,
+where available, distribution release. Results include affected version ranges
+and known fixes from OSV. **Mirror-Paketprüfung** checks a specific package
+version against a local mirror or snapshot.
 
 Start the built-in server and run the frontend in another terminal.
 
@@ -173,24 +178,30 @@ The tests create and clean up their own schema.
 
 #### Infrastructure and SBOMs
 
-Run `repositorio --db-init` on an existing admin database to add the infrastructure
-tables. Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
-systems and services. A system can move to another group while keeping its
+Run `repositorio --db-init` when upgrading an existing admin database.
+Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
+systems, services, and software projects. A system can move to another group while keeping its
 services, scans and connections. Configure runtime connections with their direction
 and redundancy. The outage simulation uses these configured paths across groups.
 
 Use **SBOM-Import** to upload a CycloneDX JSON or SPDX 2.x file (JSON or tag-value,
-up to 10 MiB) and assign it to a system or service. For example:
+up to 10 MiB) and assign it to a system, service, or software project. You can
+create the import target from the same screen. The target can use any package
+repository. For example, generate an SBOM from a source checkout, a container
+image, or a host filesystem:
 
 ```sh
+trivy fs --format cyclonedx --output project.cdx.json .
 trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4
+trivy rootfs --format cyclonedx --output system.cdx.json /
 ```
 
 The backend runs `trivy sbom` asynchronously after each import. Install Trivy in
 the backend process's PATH or set `REPOSITORIO_TRIVY` to an absolute executable
 path. The development environment includes it. The server needs a writable
 Trivy cache and access to the configured vulnerability database repositories
-when the database needs updating. The import remains available if a scan
+when the database needs updating. SBOM scans use Trivy's vulnerability database.
+The import remains available if a scan
 fails, and **Erneut versuchen** restarts the scan.
 
 Every scope counts distinct CVE IDs from the latest SBOM per target using the

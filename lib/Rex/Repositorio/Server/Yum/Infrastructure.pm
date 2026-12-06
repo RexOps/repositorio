@@ -8,7 +8,7 @@ use utf8;
 
 # VERSION
 
-my %parent_kind = (system => 'group', service => 'system');
+my %parent_kind = (system => 'group', service => 'system', project => 'group');
 
 sub overview {
   my ($self) = @_;
@@ -34,7 +34,7 @@ sub save_node {
     my $kind = $existing ? $existing->{kind} : $data->{kind};
     my $name = _label($data->{name}, 120);
     return $self->_error(400, 'Gib einen Namen und einen gültigen Typ an.')
-      unless defined $kind && !ref($kind) && $kind =~ /\A(?:group|system|service)\z/ && defined $name;
+      unless defined $kind && !ref($kind) && ($kind eq 'group' || exists $parent_kind{$kind}) && defined $name;
     my ($parent, $environment);
     if (exists $parent_kind{$kind}) {
       $parent = $data->{parentId};
@@ -66,7 +66,7 @@ sub save_link {
     for my $id ($source, $target) {
       my $node = $store->node($id);
       return $self->_error(400, 'Verbindungen benötigen Systeme oder Dienste als Endpunkte.')
-        unless $node && $node->{kind} ne 'group';
+        unless $node && $node->{kind} =~ /\A(?:system|service)\z/;
     }
     return $self->render(json => $store->save_link($source, $target, $relationship, $impact));
   });
@@ -89,7 +89,7 @@ sub upload {
     my $store = shift->infrastructure;
     my $target = $self->param('target');
     my $node = _id($target) ? $store->node($target) : undef;
-    return $self->_error(400, 'Wähle ein System oder einen Dienst als Importziel.')
+    return $self->_error(400, 'Wähle ein System, einen Dienst oder ein Softwareprojekt als Importziel.')
       unless $node && $node->{kind} ne 'group';
     my $filename = _label($self->param('filename'), 255);
     return $self->_error(400, 'Gib einen gültigen Dateinamen an.') unless defined $filename;

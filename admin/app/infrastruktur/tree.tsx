@@ -3,17 +3,17 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ChevronRight, Folder, Link2, Network, Plus, Server, Workflow, Zap } from "lucide-react";
+import { ArrowRight, ChevronRight, Folder, Link2, Network, Package, Plus, Server, Workflow, Zap } from "lucide-react";
 import { LinkForm, NodeForm, RemoveLink, RescanForm } from "./forms";
 import {
   type Affected, type InfraLink, type InfraNode, type Infrastructure, type NodeKind, type Severity,
-  hierarchy, impactLabels, nodeLabels, outage, relationshipLabels, scanSummary, severityLabels, severities,
+  hierarchy, impactLabels, isRuntimeNode, nodeLabels, outage, relationshipLabels, scanSummary, severityLabels, severities,
 } from "./model";
 import {
   button, CveBadges, field, infraPath, Labeled, nodePath, panel, primary, ScanBadge, ScanCoverage, type Selection, stamp, textLink,
 } from "./ui";
 
-const icons = { group: Folder, system: Server, service: Workflow };
+const icons = { group: Folder, system: Server, service: Workflow, project: Package };
 type TreeData = ReturnType<typeof hierarchy>;
 type Scans = Map<string, Infrastructure["latest"][number]>;
 
@@ -55,19 +55,20 @@ function NodeCard({ node, tree, scans }: { node: InfraNode; tree: TreeData; scan
   const Icon = icons[node.kind];
   const summary = scanSummary(scopeFor(node, tree), scans);
   const children = tree.children.get(node.id) ?? [];
-  const next = node.kind === "group" ? "Systeme öffnen" : node.kind === "system" ? "Dienste öffnen" : "Pakete öffnen";
+  const packageTarget = node.kind === "service" || node.kind === "project";
+  const next = node.kind === "group" ? "Gruppe öffnen" : node.kind === "system" ? "Dienste öffnen" : "Pakete öffnen";
   return <article className={`${panel} flex h-full min-w-0 flex-col gap-2 p-3`}>
     <Link className={`${textLink} flex min-w-0 items-start gap-2 text-sm break-all`} href={openNode(node)}>
       <Icon size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span className={node.kind === "group" ? "" : "font-mono"}>{node.name}</span>
     </Link>
     <p className="text-xs text-muted">
-      {node.kind === "group" ? `${children.length} Systeme` :
+      {node.kind === "group" ? `${children.filter(child => child.kind === "system").length} Systeme · ${children.filter(child => child.kind === "project").length} Projekte` :
         node.kind === "system" ? `${children.length} Dienste · ${node.environment}` : nodeLabels[node.kind]}
     </p>
     {summary.scanned > 0 && <CveBadges cves={summary.cves} scanned={summary.scanned} />}
-    {node.kind === "service" ? <ScanBadge scan={scans.get(node.id)} /> : <ScanCoverage scanned={summary.scanned} total={summary.total} />}
-    <Link className={`${button} mt-auto self-start`} href={openNode(node, node.kind === "service" ? "packages" : "tree")}>
+    {packageTarget ? <ScanBadge scan={scans.get(node.id)} /> : <ScanCoverage scanned={summary.scanned} total={summary.total} />}
+    <Link className={`${button} mt-auto self-start`} href={openNode(node, packageTarget ? "packages" : "tree")}>
       {next}<ChevronRight size={14} aria-hidden="true" />
     </Link>
   </article>;
@@ -139,7 +140,7 @@ function Simulation({ data, tree, source, scans }: { data: Infrastructure; tree:
       <Labeled name="Ausfall simulieren">
         <select name="node" className={field} required defaultValue={source?.id ?? ""} key={source?.id}>
           <option value="">System oder Dienst wählen</option>
-          {data.nodes.filter(node => node.kind !== "group").map(node => <option key={node.id} value={node.id}>{nodePath(node, tree.byId)}</option>)}
+          {data.nodes.filter(isRuntimeNode).map(node => <option key={node.id} value={node.id}>{nodePath(node, tree.byId)}</option>)}
         </select>
       </Labeled>
       <button className={primary}>Simulation anzeigen</button>
@@ -190,7 +191,7 @@ function GroupManagement({ data, tree, active, editable }: {
   const [kind, setKind] = useState<NodeKind>(active?.kind === "group" ? "system" : active?.kind === "system" ? "service" : "group");
   return <div className="grid gap-4">
     <div className={`${panel} p-4`}>
-      <h2 className="mb-3 font-semibold">Gruppen und Systeme verwalten</h2>
+      <h2 className="mb-3 font-semibold">Gruppen und Einträge verwalten</h2>
       <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
         event.preventDefault();
         const nodeId = new FormData(event.currentTarget).get("node");
@@ -212,7 +213,8 @@ function GroupManagement({ data, tree, active, editable }: {
           {Object.entries(nodeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></Labeled>
         <NodeForm key={kind} kind={kind} nodes={data.nodes}
-          defaultParent={active?.kind === "group" && kind === "system" || active?.kind === "system" && kind === "service" ? active.id : undefined} />
+          defaultParent={(active?.kind === "group" && (kind === "system" || kind === "project"))
+            || (active?.kind === "system" && kind === "service") ? active.id : undefined} />
       </div>
     </div>}
   </div>;
@@ -240,6 +242,7 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
   if (active?.kind === "system") scopeIds.add(active.id);
   const singleNodeLinks = active ? data.links.filter(link => link.sourceId === active.id || link.targetId === active.id) : [];
   const selectedKind = active?.kind;
+  const runtime = active && isRuntimeNode(active);
   return <section className="grid gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <nav aria-label="Aktuelle Ebene" className="flex flex-wrap items-center gap-2 text-sm">
@@ -250,11 +253,11 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
       </nav>
       <div className="flex flex-wrap gap-2">
         <Link className={selection.view === "tree" ? primary : button} href={infraPath({ tab: "tree", nodeId: active?.id })}>Baum</Link>
-        <Link className={selection.view === "impact" ? primary : button} href={infraPath({ tab: "tree", nodeId: active?.id, view: "impact" })}>Ausfallanalyse</Link>
+        {selectedKind !== "project" && <Link className={selection.view === "impact" ? primary : button} href={infraPath({ tab: "tree", nodeId: active?.id, view: "impact" })}>Ausfallanalyse</Link>}
         {editable && <Link className={selection.view === "manage" ? primary : button} href={infraPath({ tab: "tree", nodeId: active?.id, view: "manage" })}>Gruppen verwalten</Link>}
       </div>
     </div>
-    {selection.view === "impact" ? <Simulation data={data} tree={tree} source={selectedKind && selectedKind !== "group" ? active : undefined} scans={scans} /> :
+    {selection.view === "impact" ? <Simulation data={data} tree={tree} source={runtime ? active : undefined} scans={scans} /> :
       selection.view === "manage" ? <GroupManagement data={data} tree={tree} active={active} editable={editable} /> : <>
         <div className={`${panel} flex flex-wrap items-end gap-3 p-3`}>
           <Labeled name="Baum filtern"><input className={field} type="search" placeholder="Name oder CVE" value={query} onChange={event => setQuery(event.target.value)} /></Labeled>
@@ -263,10 +266,10 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
             {severities.map(level => <option key={level} value={level}>{severityLabels[level]}</option>)}
           </select></Labeled>
           {editable && <div className="ml-auto flex flex-wrap gap-2">
-            {selectedKind !== "service" && <Link className={button} href={infraPath({ tab: "tree", nodeId: active?.id, view: "manage" })}>
+            {selectedKind !== "service" && selectedKind !== "project" && <Link className={button} href={infraPath({ tab: "tree", nodeId: active?.id, view: "manage" })}>
               <Plus size={16} aria-hidden="true" />{selectedKind === "system" ? "Dienst anlegen" : selectedKind === "group" ? "System anlegen" : "Gruppe anlegen"}
             </Link>}
-            {data.nodes.filter(node => node.kind !== "group").length > 1 && <button type="button" className={button} onClick={() => setEditing("new")}>
+            {selectedKind !== "project" && data.nodes.filter(isRuntimeNode).length > 1 && <button type="button" className={button} onClick={() => setEditing("new")}>
               <Link2 size={16} aria-hidden="true" />Verbindung hinzufügen
             </button>}
           </div>}
@@ -288,17 +291,17 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
                 <NodeCard node={node} tree={tree} scans={scans} />
               </li>)}
             </ul>}
-            {!visible.length && selectedKind !== "service" && <p className="my-4 text-center text-sm text-muted">
-              {candidates.length ? "Keine Treffer für diese Filter." : active ? "Auf dieser Ebene sind keine Einträge vorhanden." : "Lege eine Gruppe an, um Systeme zuzuordnen."}
+            {!visible.length && selectedKind !== "service" && selectedKind !== "project" && <p className="my-4 text-center text-sm text-muted">
+              {candidates.length ? "Keine Treffer für diese Filter." : active ? "Auf dieser Ebene sind keine Einträge vorhanden." : "Lege eine Gruppe an, um Systeme und Projekte zuzuordnen."}
             </p>}
-            {active && <div className="mt-5 border-t border-line pt-4">
+            {active && selectedKind !== "project" && <div className="mt-5 border-t border-line pt-4">
               <h3 className="mb-2 font-semibold">Gerichtete Verbindungen</h3>
               <Connections links={data.links} tree={tree} limitScope={scopeIds} onEdit={editable ? setEditing : undefined} />
             </div>}
           </section>
           <aside className="grid min-w-0 gap-4 lg:col-start-2 xl:col-start-auto">
             {(editing === "new" || editedLink) && <LinkForm key={editedLink?.id ?? "new"} link={editedLink}
-              nodes={data.nodes} sourceId={active && active.kind !== "group" ? active.id : undefined} onClose={() => setEditing(undefined)} />}
+              nodes={data.nodes} sourceId={runtime ? active.id : undefined} onClose={() => setEditing(undefined)} />}
             {editable && editedLink && <div className={`${panel} p-3`}><RemoveLink id={editedLink.id} /></div>}
             <section className={`${panel} grid gap-3 p-4`}>
               <h2 className="break-all font-semibold">{active?.name ?? "Infrastruktur"}</h2>
@@ -312,9 +315,9 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
                 <CveBadges cves={summary.cves} scanned={summary.scanned} />
                 {active.kind !== "group" && <>
                   <Link className={primary} href={openNode(active, "packages")}>Pakete öffnen</Link>
-                  <Link className={button} href={openNode(active, "impact")}>Ausfall simulieren</Link>
+                  {runtime && <Link className={button} href={openNode(active, "impact")}>Ausfall simulieren</Link>}
                   {editable && <Link className={button} href={infraPath({ tab: "import", nodeId: active.id })}>SBOM hochladen</Link>}
-                  <p className="text-xs text-muted">{singleNodeLinks.length} Verbindungen an diesem Eintrag</p>
+                  {runtime && <p className="text-xs text-muted">{singleNodeLinks.length} Verbindungen an diesem Eintrag</p>}
                 </>}
                 {editable && <Link className={button} href={openNode(active, "manage")}>{active.kind === "system" ? "Gruppe ändern" : `${nodeLabels[active.kind]} bearbeiten`}</Link>}
               </>}

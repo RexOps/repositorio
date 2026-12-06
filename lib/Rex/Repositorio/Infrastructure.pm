@@ -25,13 +25,30 @@ sub initialize {
   $dbh->do(q{
     CREATE TABLE IF NOT EXISTS repositorio_infrastructure_nodes (
       id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-      kind text NOT NULL CHECK (kind IN ('group', 'system', 'service')),
+      kind text NOT NULL CHECK (kind IN ('group', 'system', 'service', 'project')),
       parent_id bigint REFERENCES repositorio_infrastructure_nodes (id),
       name text NOT NULL,
       environment text,
       CHECK ((kind = 'group') = (parent_id IS NULL)),
       CHECK ((kind = 'system') = (environment IS NOT NULL))
     )
+  });
+  $dbh->do(q{
+    DO $migration$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'repositorio_infrastructure_nodes'::regclass
+          AND conname = 'repositorio_infrastructure_nodes_kind_check'
+          AND position('project' in pg_get_constraintdef(oid)) = 0
+      ) THEN
+        ALTER TABLE repositorio_infrastructure_nodes
+          DROP CONSTRAINT repositorio_infrastructure_nodes_kind_check,
+          ADD CONSTRAINT repositorio_infrastructure_nodes_kind_check
+            CHECK (kind IN ('group', 'system', 'service', 'project'));
+      END IF;
+    END
+    $migration$
   });
   $dbh->do(q{
     CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_name

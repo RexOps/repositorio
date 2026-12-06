@@ -4,8 +4,9 @@ import { adminOrigin, sessionToken } from "../admin-api";
 import { AdminFrame } from "../frame";
 import { demoRepositories, getInventory } from "../inventory";
 import { LoginForm } from "../login-form";
-import { fetchSection, type Activity, type MirrorOperation, type Registry, type Security } from "../management";
+import { fetchSection, type Activity, type MirrorOperation, type Registry, type Security, type SecurityCatalog } from "../management";
 import { MirrorJobView, MirrorsView, RegistryView, SecurityView, StatisticsView, ViewError } from "../management-views";
+import { CatalogView, SecurityTabs } from "../osv-catalog";
 
 export const dynamic = "force-dynamic";
 const emptyActivity: Activity = { recent: [], mirrors: [], daily: [], storage: [] };
@@ -22,12 +23,17 @@ export default async function ManagementPage({ params, searchParams }: {
     (entry): entry is [string, string] => typeof entry[1] === "string",
   ));
   const demo = !process.env.REPOSITORIO_API_URL && process.env.REPOSITORIO_DEMO === "1";
+  const mirrorSecurity = input.view === "mirrors" || Boolean(input.repository);
   if (demo) {
     return <AdminFrame section={section} demo>
       {section === "mirror" && <MirrorsView repositories={demoRepositories} activity={emptyActivity} active={input.repository} editable={false} />}
       {section === "statistiken" && <StatisticsView repositories={demoRepositories} activity={emptyActivity} editable={false} />}
       {section === "registry" && <RegistryView data={emptyRegistry} editable={false} />}
-      {section === "sicherheit" && <SecurityView data={{sources: []}} repositories={demoRepositories} initial={input} activity={emptyActivity} editable={false} />}
+      {section === "sicherheit" && <><SecurityTabs mirrors={mirrorSecurity} />
+        {mirrorSecurity
+          ? <SecurityView data={{sources: []}} repositories={demoRepositories} initial={input} activity={emptyActivity} editable={false} />
+          : <CatalogView data={{ecosystems: [], catalogs: [], jobs: []}} input={input} editable={false} />}
+      </>}
     </AdminFrame>;
   }
 
@@ -38,7 +44,8 @@ export default async function ManagementPage({ params, searchParams }: {
   const jobId = section === "mirror" ? input.job : undefined;
   if (jobId !== undefined && !/^[1-9][0-9]{0,18}$/.test(jobId)) notFound();
   // Read job state before its effects. A completed job must already be reflected in the view.
-  const activity = section === "registry" || jobId ? null : await fetchSection<Activity>("/operations", token);
+  const activity = section === "registry" || jobId || (section === "sicherheit" && !mirrorSecurity)
+    ? null : await fetchSection<Activity>("/operations", token);
   const inventory = await getInventory(token);
   if (inventory.mode === "unauthorized") return <LoginForm configured expired />;
   if (inventory.mode === "unavailable") {
@@ -65,6 +72,14 @@ export default async function ManagementPage({ params, searchParams }: {
   }
 
   if (section === "sicherheit") {
+    if (!mirrorSecurity) {
+      for (const key of ["ecosystem", "package", "release", "page"]) if (input[key]) query.set(key, input[key]);
+      const catalog = await fetchSection<SecurityCatalog>("/security/catalog", token, query);
+      return <AdminFrame section={section} username={inventory.username}>
+        <SecurityTabs mirrors={false} />
+        {"data" in catalog ? <CatalogView data={catalog.data} input={input} editable /> : <ViewError message={catalog.error} />}
+      </AdminFrame>;
+    }
     const sourceRequest = fetchSection<Security>("/security", token);
     if (input.repository) {
       for (const key of ["repository", "package", "version", "arch", "tag"]) if (input[key]) query.set(key, input[key]);
@@ -74,6 +89,7 @@ export default async function ManagementPage({ params, searchParams }: {
       query.size ? fetchSection<Security>("/security", token, query) : Promise.resolve(null),
     ]);
     return <AdminFrame section={section} username={inventory.username}>
+      <SecurityTabs mirrors />
       <SecurityView
         data={report && "data" in report ? report.data : "data" in sources ? sources.data : { sources: [] }}
         repositories={inventory.repositories}

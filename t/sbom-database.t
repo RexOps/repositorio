@@ -27,6 +27,10 @@ END { $setup->do("DROP SCHEMA $schema CASCADE") if $setup && $schema }
 local $ENV{PGOPTIONS} = join ' ', grep { length } ($ENV{PGOPTIONS} // '', "-c search_path=$schema");
 my $db = Rex::Repositorio::Database->connect_from_env;
 $db->initialize;
+$setup->do("ALTER TABLE $schema.repositorio_infrastructure_nodes
+  DROP CONSTRAINT repositorio_infrastructure_nodes_kind_check,
+  ADD CONSTRAINT repositorio_infrastructure_nodes_kind_check CHECK (kind IN ('group', 'system', 'service'))");
+$db->initialize;
 $db->initialize;
 $db->create_admin('Maintainer', 'Beispielpasswort-Für-Tests');
 
@@ -85,12 +89,14 @@ $t->post_ok("$path/imports?target=$checkout&filename=fixture.cdx.json" => $uploa
 my $id = $t->tx->res->json->{id};
 
 sub wait_for_scan {
+  my ($import) = @_;
+  $import //= $id;
   my $info;
   for (1 .. 100) {
     Mojo::IOLoop->one_tick if Mojo::IOLoop->is_running;
-    $info = $db->infrastructure->import_details($id);
+    $info = $db->infrastructure->import_details($import);
     return $info if $info->{state} ne 'scanning';
-    $t->ua->get("$path/imports/$id" => $auth);
+    $t->ua->get("$path/imports/$import" => $auth);
     sleep 0.05;
   }
   return $info;
@@ -111,5 +117,19 @@ $t->post_ok("$path/imports/$id/rescan" => $auth)->status_is(202);
 is wait_for_scan()->{state}, 'scanned', 'failed imports can be scanned again';
 $t->delete_ok("$path/links/$connection" => $auth)->status_is(204);
 $t->get_ok($path => $auth)->status_is(200)->json_is('/links', []);
+
+my $project = add_node('project', 'Eigene Checkout-App', $commerce);
+add_node('project', 'Ungültiges Projekt', $edge, 400);
+$t->post_ok("$path/links" => $auth => json => {sourceId => $edge, targetId => $project, relationship => 'calls', impact => 'required'})
+  ->status_is(400);
+$t->post_ok("$path/imports?target=$project&filename=project.cdx.json" => $upload => $bom)->status_is(202);
+my $project_import = $t->tx->res->json->{id};
+my $report = wait_for_scan($project_import);
+is $report->{state}, 'scanned', 'software project SBOM is scanned without repositories';
+is $report->{nodeId}, $project, 'scan remains assigned to the project';
+is $report->{findings}[0]{id}, 'CVE-2099-0001', 'project dependencies show version-specific findings';
+
+$t->post_ok("$path/imports?target=$edge&filename=external-system.cdx.json" => $upload => $bom)->status_is(202);
+is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'external system SBOM is scanned without repositories';
 
 done_testing;

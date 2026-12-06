@@ -402,7 +402,6 @@ export function SecurityView({ data, repositories, initial, activity, error, edi
   );
   const findings = [...report?.advisories ?? [], ...updates];
   return <>
-    <Title>CVE / OSV</Title>
     <section className={`${card} mb-6 p-5`}>
       <h2 className="mb-4 flex items-center gap-2 font-semibold"><Shield size={17} aria-hidden="true" /> Paket prüfen</h2>
       {packageRepos.length && editable ? <PackageCheck repositories={packageRepos} initial={initial} /> :

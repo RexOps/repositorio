@@ -57,7 +57,7 @@ export async function uploadSbom(_: ActionState, fields: FormData): Promise<Acti
   const target = fields.get("target");
   if (!(file instanceof File) || !file.size) return { error: "Wähle eine SBOM-Datei." };
   if (file.size > maxUpload) return { error: "Die SBOM-Datei darf höchstens 10 MiB groß sein." };
-  if (typeof target !== "string" || !idPattern.test(target)) return { error: "Wähle ein System oder einen Dienst." };
+  if (typeof target !== "string" || !idPattern.test(target)) return { error: "Wähle ein System, einen Dienst oder ein Softwareprojekt." };
   const { state, data } = await mutate("/infrastructure/imports", {
     method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
   }, "SBOM importiert.", new URLSearchParams({ target, filename: file.name }));

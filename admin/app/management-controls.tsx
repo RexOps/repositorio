@@ -7,7 +7,7 @@ import { initialMirrorDraft, mirrorPresetGroups, mirrorPresets, type MirrorDraft
 import type { MirrorDownload, Repository } from "./repositories";
 
 export function ActionForm({ action, fields, label, children, danger }: {
-  action: "mirror" | "mirrorDownload" | "operation" | "controlOperation" | "deleteTag" | "securitySource";
+  action: "mirror" | "mirrorDownload" | "operation" | "controlOperation" | "deleteTag" | "securitySource" | "osvCatalog";
   fields?: Record<string, string>;
   label: string;
   children?: ReactNode;

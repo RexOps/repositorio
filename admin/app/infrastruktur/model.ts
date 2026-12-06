@@ -1,10 +1,10 @@
-export type NodeKind = "group" | "system" | "service";
+export type NodeKind = "group" | "system" | "service" | "project";
 export type Relationship = "forwards_to" | "calls" | "depends_on";
 export type Impact = "required" | "redundant" | "unknown";
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
 export type ScanState = "scanning" | "scanned" | "failed" | "interrupted";
 
-export const nodeLabels = { group: "Gruppe", system: "System", service: "Dienst" };
+export const nodeLabels = { group: "Gruppe", system: "System", service: "Dienst", project: "Softwareprojekt" };
 export const relationshipLabels = { forwards_to: "leitet weiter an", calls: "ruft auf", depends_on: "hängt ab von" };
 export const impactLabels = { required: "Aufrufpfad unterbrochen", redundant: "Redundant", unknown: "Unbekannt" };
 export const severityLabels: Record<Severity, string> = {
@@ -33,6 +33,10 @@ export type Finding = Cve & {
 export type ImportDetails = ImportSummary & { inventory: Inventory; findings: Finding[] };
 
 export const emptyInfrastructure: Infrastructure = { nodes: [], links: [], latest: [], imports: [] };
+
+export function isRuntimeNode(node: InfraNode) {
+  return node.kind === "system" || node.kind === "service";
+}
 
 export function uniqueCves(items: readonly Cve[]) {
   const unique = new Map<string, Cve>();

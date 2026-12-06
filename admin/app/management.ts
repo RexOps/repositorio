@@ -60,6 +60,19 @@ export type Security = {
   };
 };
 
+export type CatalogAdvisory = Advisory & {
+  release: string;
+  versions: string[];
+  ranges: { type: string; repo?: string; events: Record<string, string>[] }[];
+};
+
+export type SecurityCatalog = {
+  ecosystems: string[];
+  catalogs: { ecosystem: string; releases: string[]; packageCount: number; importedAt: string }[];
+  jobs: (Pick<Operation, "state" | "message"> & { ecosystem: string })[];
+  report?: { package: string; entries: CatalogAdvisory[]; page: number; hasMore: boolean };
+};
+
 export async function fetchSection<T>(path: AdminEndpoint, token: string, query?: URLSearchParams): Promise<
   { data: T } | { error: string }
 > {
