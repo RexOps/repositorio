@@ -27,9 +27,12 @@ function scopeFor(node: InfraNode, tree: TreeData) {
 
 function TreeNav({ tree, active }: { tree: TreeData; active?: InfraNode }) {
   const ancestry = new Set(active ? tree.ancestry(active).map(node => node.id) : []);
-  function rows(parent: string | null) {
-    return <ul className={parent ? "ml-3 border-l border-line pl-2" : ""}>
-      {(tree.children.get(parent) ?? []).map(node => {
+  const roots = tree.children.get(null) ?? [];
+  const groups = roots.filter(node => node.kind === "group");
+  const unassigned = roots.filter(node => node.kind !== "group");
+  function renderList(nodes: InfraNode[], nestedList: boolean) {
+    return <ul className={nestedList ? "ml-3 border-l border-line pl-2" : ""}>
+      {nodes.map(node => {
         const Icon = icons[node.kind];
         const nested = tree.children.has(node.id);
         const label = <Link href={openNode(node)} aria-current={active?.id === node.id ? "page" : undefined}
@@ -38,7 +41,7 @@ function TreeNav({ tree, active }: { tree: TreeData; active?: InfraNode }) {
         </Link>;
         return <li key={node.id} className="min-w-0 py-0.5">
           {nested ? <details open={ancestry.has(node.id)}>
-            <summary className="cursor-pointer rounded text-muted">{label}</summary>{rows(node.id)}
+            <summary className="cursor-pointer rounded text-muted">{label}</summary>{renderList(tree.children.get(node.id) ?? [], true)}
           </details> : <div className="pl-3">{label}</div>}
         </li>;
       })}
@@ -47,7 +50,11 @@ function TreeNav({ tree, active }: { tree: TreeData; active?: InfraNode }) {
   return <aside className={`${panel} min-w-0 p-3`} aria-label="Infrastrukturhierarchie">
     <h2 className="mb-2 px-1 text-sm font-semibold">Hierarchie</h2>
     <Link href={infraPath({ tab: "tree" })} className={`${textLink} mb-2 inline-block px-1 text-sm`}>Alle Gruppen</Link>
-    {rows(null)}
+    {renderList(groups, false)}
+    {unassigned.length > 0 && <div className="mt-3 border-t border-line pt-2">
+      <p className="mb-1 px-1 text-xs font-semibold text-muted">Nicht zugeordnet</p>
+      {renderList(unassigned, false)}
+    </div>}
   </aside>;
 }
 
@@ -64,7 +71,8 @@ function NodeCard({ node, tree, scans }: { node: InfraNode; tree: TreeData; scan
     </Link>
     <p className="text-xs text-muted">
       {node.kind === "group" ? `${children.filter(child => child.kind === "system").length} Systeme · ${children.filter(child => child.kind === "project").length} Projekte` :
-        node.kind === "system" ? `${children.length} Dienste · ${node.environment}` : nodeLabels[node.kind]}
+        node.kind === "system" ? `${children.length} Dienste · ${node.environment}` :
+        node.kind === "service" && !node.parentId ? "Dienst · Kein System" : nodeLabels[node.kind]}
     </p>
     {summary.scanned > 0 && <CveBadges cves={summary.cves} scanned={summary.scanned} />}
     {packageTarget ? <ScanBadge scan={scans.get(node.id)} /> : <ScanCoverage scanned={summary.scanned} total={summary.total} />}
@@ -84,13 +92,16 @@ function Connections({ links, tree, limitScope, onEdit }: {
       const source = tree.byId.get(link.sourceId);
       const target = tree.byId.get(link.targetId);
       if (!source || !target) return null;
-      const owner = tree.ancestry(target)[0];
+      const sourceOwner = tree.ancestry(source)[0];
+      const targetOwner = tree.ancestry(target)[0];
+      const sourceGroup = sourceOwner.kind === "group" ? sourceOwner.id : null;
+      const targetGroup = targetOwner.kind === "group" ? targetOwner.id : null;
       return <li key={link.id} className="rounded-md border border-line bg-white p-2.5">
         <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
           <Link className={`${textLink} break-all font-mono text-sm`} href={openNode(source)}>{source.name}</Link>
           <span className="flex items-center gap-1 text-xs text-muted">{relationshipLabels[link.relationship]} <ArrowRight size={15} aria-hidden="true" /></span>
           <div className="min-w-0"><Link className={`${textLink} break-all font-mono text-sm`} href={openNode(target)}>{target.name}</Link>
-            {tree.ancestry(source)[0].id !== owner.id && <p className="text-xs text-muted">{owner.name}</p>}</div>
+            {sourceGroup !== targetGroup && <p className="text-xs text-muted">{targetOwner.kind === "group" ? targetOwner.name : "Nicht zugeordnet"}</p>}</div>
         </div>
         <div className="mt-2 flex flex-wrap items-baseline gap-2 text-xs text-muted">
           <span>{impactLabels[link.impact]}</span>
@@ -129,7 +140,10 @@ function Simulation({ data, tree, source, scans }: { data: Infrastructure; tree:
     const node = tree.byId.get(step.id);
     return node ? [node] : [];
   });
-  const groupCount = new Set(affected.map(node => tree.ancestry(node)[0].id)).size;
+  const groupCount = new Set(affected.flatMap(node => {
+    const root = tree.ancestry(node)[0];
+    return root.kind === "group" ? [root.id] : [];
+  })).size;
   const summary = scanSummary(source ? [source, ...affected] : affected, scans);
   return <div className="grid gap-4">
     <form className={`${panel} flex flex-wrap items-end gap-3 p-4`} onSubmit={event => {
@@ -159,6 +173,7 @@ function Simulation({ data, tree, source, scans }: { data: Infrastructure; tree:
           {visible.map(step => {
             const node = tree.byId.get(step.id);
             if (!node) return null;
+            const root = tree.ancestry(node)[0];
             return <li className="infra-impact-row flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2"
               key={step.id} style={{ marginInlineStart: Math.min(step.depth - 1, 6) * 16 }}>
               <span className="text-muted" aria-hidden="true">└─→</span>
@@ -166,7 +181,7 @@ function Simulation({ data, tree, source, scans }: { data: Infrastructure; tree:
               <span className={`rounded px-2 py-1 text-xs font-medium ${step.possible ? "bg-amber-100 text-amber-950" : "bg-indigo-100 text-indigo-900"}`}>
                 {step.possible ? "Möglicherweise betroffen" : step.depth === 1 ? "Direkt betroffen" : "Indirekt betroffen"}
               </span>
-              <span className="break-words text-xs text-muted">{step.reason} · {tree.ancestry(node)[0].name}
+              <span className="break-words text-xs text-muted">{step.reason} · {root.kind === "group" ? root.name : "Nicht zugeordnet"}
                 {step.depth > 1 && ` · über ${tree.byId.get(step.from)?.name ?? source.name}`}
               </span>
             </li>;
@@ -228,7 +243,11 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
   const [editing, setEditing] = useState<InfraLink | "new">();
   const editedLink = editing && editing !== "new" ? data.links.find(link => link.id === editing.id) : undefined;
   const breadcrumb = active ? tree.ancestry(active) : [];
-  const candidates = tree.children.get(active?.id ?? null) ?? [];
+  const rawCandidates = tree.children.get(active?.id ?? null) ?? [];
+  const candidates = active ? rawCandidates : [
+    ...rawCandidates.filter(node => node.kind === "group"),
+    ...rawCandidates.filter(node => node.kind !== "group"),
+  ];
   const visible = candidates.filter(node => {
     const summary = scanSummary(scopeFor(node, tree), scans);
     const q = query.trim().toLocaleLowerCase();
@@ -319,7 +338,9 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
                   {editable && <Link className={button} href={infraPath({ tab: "import", nodeId: active.id })}>SBOM hochladen</Link>}
                   {runtime && <p className="text-xs text-muted">{singleNodeLinks.length} Verbindungen an diesem Eintrag</p>}
                 </>}
-                {editable && <Link className={button} href={openNode(active, "manage")}>{active.kind === "system" ? "Gruppe ändern" : `${nodeLabels[active.kind]} bearbeiten`}</Link>}
+                {editable && <Link className={button} href={openNode(active, "manage")}>
+                  {active.kind === "system" ? "Gruppe ändern" : active.kind === "service" && !active.parentId ? "System zuordnen" : `${nodeLabels[active.kind]} bearbeiten`}
+                </Link>}
               </>}
             </section>
           </aside>

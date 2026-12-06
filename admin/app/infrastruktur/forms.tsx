@@ -13,6 +13,7 @@ export function NodeForm({ kind, nodes, node, defaultParent }: {
   kind: NodeKind; nodes: InfraNode[]; node?: InfraNode; defaultParent?: string;
 }) {
   const parents = nodes.filter(item => item.kind === (kind === "service" ? "system" : "group"));
+  const parentRequired = kind === "system" || kind === "project";
   return <section className={`${panel} p-4`}>
     <h3 className="mb-3 font-semibold">{node ? `${nodeLabels[kind]} bearbeiten` : `${nodeLabels[kind]} anlegen`}</h3>
     <ActionForm action={saveNode} className="grid gap-3">
@@ -20,16 +21,16 @@ export function NodeForm({ kind, nodes, node, defaultParent }: {
         {node && <input type="hidden" name="id" value={node.id} />}
         <input type="hidden" name="kind" value={kind} />
         <Labeled name="Name"><input className={field} name="name" required maxLength={120} defaultValue={node?.name} /></Labeled>
-        {kind !== "group" && <Labeled name={kind === "service" ? "System" : "Gruppe"}>
-          <select className={field} name="parentId" defaultValue={node?.parentId ?? defaultParent ?? ""} required>
-            <option value="" disabled>Bitte wählen</option>
+        {kind !== "group" && <Labeled name={kind === "service" ? "System (optional)" : "Gruppe"}>
+          <select className={field} name="parentId" defaultValue={node?.parentId ?? defaultParent ?? ""} required={parentRequired}>
+            <option value="" disabled={parentRequired}>{kind === "service" ? "Kein System (nicht zugeordnet)" : "Bitte wählen"}</option>
             {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
           </select>
         </Labeled>}
         {kind === "system" && <Labeled name="Umgebung">
           <input className={field} name="environment" required maxLength={60} defaultValue={node?.environment ?? "Produktion"} />
         </Labeled>}
-        <button className={primary} disabled={pending || (kind !== "group" && !parents.length)}>
+        <button className={primary} disabled={pending || (parentRequired && !parents.length)}>
           {pending ? "Speichert …" : node ? "Änderungen speichern" : "Anlegen"}
         </button>
       </>}
@@ -108,14 +109,18 @@ export function RescanForm({ id, label = "Erneut scannen" }: { id: string; label
 }
 
 type UploadKind = Exclude<NodeKind, "group">;
+const unassignedScope = "__unassigned__";
 
 export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defaultTarget?: string }) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const initial = defaultTarget ? byId.get(defaultTarget) : undefined;
+  const initialUnassigned = initial?.kind === "service" && !initial.parentId;
   const initialSystem = initial?.kind === "service" ? byId.get(initial.parentId ?? "") : initial?.kind === "system" ? initial : undefined;
   const groups = nodes.filter(node => node.kind === "group");
   const [kind, setKind] = useState<UploadKind>(initial && initial.kind !== "group" ? initial.kind : "system");
-  const [group, setGroup] = useState(initial?.kind === "group" ? initial.id : initialSystem?.parentId ?? initial?.parentId ?? "");
+  const [group, setGroup] = useState(
+    initialUnassigned ? unassignedScope : initial?.kind === "group" ? initial.id : initialSystem?.parentId ?? initial?.parentId ?? "",
+  );
   const [system, setSystem] = useState(initialSystem?.id ?? "");
   const [service, setService] = useState(initial?.kind === "service" ? initial.id : "");
   const [project, setProject] = useState(initial?.kind === "project" ? initial.id : "");
@@ -123,6 +128,7 @@ export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defau
   const [input, setInput] = useState<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const target = { system, service, project }[kind];
+  const unassignedServiceScope = kind === "service" && group === unassignedScope;
   const tooLarge = Boolean(file && file.size > 10 * 1024 * 1024);
   return <>
     <p className="text-sm text-muted">Importiere SBOMs für Systeme mit beliebigen Paketquellen, für Dienste und für selbst entwickelte Software.</p>
@@ -156,17 +162,22 @@ export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defau
             <h2 className="mb-3 font-semibold">Zuordnen</h2>
             <div className="grid gap-3 sm:grid-cols-2">
               <Labeled name="Zieltyp">
-                <select className={field} value={kind} onChange={event => setKind(event.target.value as UploadKind)}>
+                <select className={field} value={kind} onChange={event => {
+                  const next = event.target.value as UploadKind;
+                  setKind(next);
+                  if (next !== "service" && group === unassignedScope) setGroup("");
+                }}>
                   <option value="system">System</option><option value="service">Dienst</option><option value="project">Softwareprojekt</option>
                 </select>
               </Labeled>
               <Labeled name="Gruppe">
                 <select className={field} value={group} required onChange={event => { setGroup(event.target.value); setSystem(""); setService(""); setProject(""); }}>
                   <option value="">Gruppe wählen</option>
+                  {kind === "service" && <option value={unassignedScope}>Nicht zugeordnet (kein System)</option>}
                   {groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
                 </select>
               </Labeled>
-              {kind !== "project" && <Labeled name="System">
+              {kind !== "project" && !unassignedServiceScope && <Labeled name="System">
                 <select className={field} value={system} required onChange={event => { setSystem(event.target.value); setService(""); }}>
                   <option value="">System wählen</option>
                   {nodes.filter(node => node.kind === "system" && node.parentId === group).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
@@ -181,7 +192,8 @@ export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defau
               {kind === "service" && <Labeled name="Dienst">
                 <select className={field} value={service} required onChange={event => setService(event.target.value)}>
                   <option value="">Dienst wählen</option>
-                  {nodes.filter(node => node.kind === "service" && node.parentId === system).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                  {nodes.filter(node => node.kind === "service" && (unassignedServiceScope ? !node.parentId : node.parentId === system))
+                    .map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
                 </select>
               </Labeled>}
             </div>
@@ -202,9 +214,9 @@ export function UploadForm({ nodes, defaultTarget }: { nodes: InfraNode[]; defau
     <details className={`${panel} p-4`}>
       <summary className="cursor-pointer font-medium">{nodeLabels[kind]} als Importziel anlegen</summary>
       <div className="mt-3 grid items-start gap-3 md:grid-cols-2">
-        {!groups.length && <NodeForm kind="group" nodes={nodes} />}
-        {kind === "service" && !nodes.some(node => node.kind === "system" && (!group || node.parentId === group)) && <NodeForm kind="system" nodes={nodes} defaultParent={group} key={group} />}
-        <NodeForm kind={kind} nodes={nodes} defaultParent={kind === "service" ? system : group} key={`${kind}:${group}:${system}`} />
+        {!groups.length && kind !== "service" && <NodeForm kind="group" nodes={nodes} />}
+        {kind === "service" && !unassignedServiceScope && !nodes.some(node => node.kind === "system" && (!group || node.parentId === group)) && <NodeForm kind="system" nodes={nodes} defaultParent={group} key={group} />}
+        <NodeForm kind={kind} nodes={nodes} defaultParent={kind === "service" ? (unassignedServiceScope ? undefined : system) : group} key={`${kind}:${group}:${system}`} />
       </div>
     </details>
     <details className={`${panel} p-4`}>

@@ -32,8 +32,9 @@ export async function saveNode(_: ActionState, fields: FormData): Promise<Action
   const id = fields.get("id");
   if (id && (typeof id !== "string" || !idPattern.test(id))) return { error: "Ungültiger Eintrag." };
   const path: AdminEndpoint = id ? `/infrastructure/nodes/${id}` : "/infrastructure/nodes";
+  const parentId = fields.get("parentId");
   const { state } = await mutate(path, json(id ? "PUT" : "POST", {
-    kind: fields.get("kind"), name: fields.get("name"), parentId: fields.get("parentId"), environment: fields.get("environment"),
+    kind: fields.get("kind"), name: fields.get("name"), parentId: parentId || null, environment: fields.get("environment"),
   }), "Eintrag gespeichert.");
   return state;
 }

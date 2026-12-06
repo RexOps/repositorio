@@ -29,7 +29,12 @@ my $db = Rex::Repositorio::Database->connect_from_env;
 $db->initialize;
 $setup->do("ALTER TABLE $schema.repositorio_infrastructure_nodes
   DROP CONSTRAINT repositorio_infrastructure_nodes_kind_check,
-  ADD CONSTRAINT repositorio_infrastructure_nodes_kind_check CHECK (kind IN ('group', 'system', 'service'))");
+  ADD CONSTRAINT repositorio_infrastructure_nodes_kind_check CHECK (kind IN ('group', 'system', 'service')),
+  DROP CONSTRAINT repositorio_infrastructure_nodes_parent_check,
+  ADD CHECK ((kind = 'group') = (parent_id IS NULL))");
+$setup->do("DROP INDEX $schema.repositorio_infrastructure_node_name");
+$setup->do("CREATE UNIQUE INDEX repositorio_infrastructure_node_name
+  ON $schema.repositorio_infrastructure_nodes (COALESCE(parent_id, 0), lower(name))");
 $db->initialize;
 $db->initialize;
 $db->create_admin('Maintainer', 'Beispielpasswort-Für-Tests');
@@ -131,5 +136,22 @@ is $report->{findings}[0]{id}, 'CVE-2099-0001', 'project dependencies show versi
 
 $t->post_ok("$path/imports?target=$edge&filename=external-system.cdx.json" => $upload => $bom)->status_is(202);
 is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'external system SBOM is scanned without repositories';
+
+add_node('system', 'Ohne Gruppe', undef, 400);
+add_node('project', 'Ohne Gruppe', undef, 400);
+my $standalone = add_node('service', 'docker-redis', undef);
+is $t->tx->res->json->{parentId}, undef, 'unassigned service returns null parentId';
+add_node('service', 'DOCKER-REDIS', undef, 409);
+my $same_as_group = add_node('service', 'Team Commerce', '');
+is $t->tx->res->json->{parentId}, undef, 'empty parentId creates unassigned service without colliding with group name';
+$t->post_ok("$path/imports?target=$standalone&filename=docker-redis.cdx.json" => $upload => $bom)->status_is(202);
+is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'unassigned service SBOM is scanned';
+$t->post_ok("$path/links" => $auth => json => {sourceId => $edge, targetId => $standalone, relationship => 'calls', impact => 'required'})
+  ->status_is(200)->json_is('/targetId', $standalone);
+$t->delete_ok("$path/links/" . $t->tx->res->json->{id} => $auth)->status_is(204);
+$t->put_ok("$path/nodes/$standalone" => $auth => json => {name => 'docker-redis', parentId => $shop})
+  ->status_is(200)->json_is('/parentId', $shop);
+$t->put_ok("$path/nodes/$standalone" => $auth => json => {name => 'docker-redis', parentId => ''})
+  ->status_is(200)->json_is('/parentId', undef);
 
 done_testing;

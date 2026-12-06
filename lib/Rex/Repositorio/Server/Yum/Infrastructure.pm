@@ -38,9 +38,12 @@ sub save_node {
     my ($parent, $environment);
     if (exists $parent_kind{$kind}) {
       $parent = $data->{parentId};
-      my $node = _id($parent) ? $store->node($parent) : undef;
-      return $self->_error(400, 'Wähle die passende Gruppe oder das passende System.')
-        unless $node && $node->{kind} eq $parent_kind{$kind};
+      $parent = undef if defined($parent) && !ref($parent) && $parent eq '';
+      if (defined($parent) || $kind ne 'service') {
+        my $node = _id($parent) ? $store->node($parent) : undef;
+        return $self->_error(400, 'Wähle die passende Gruppe oder das passende System.')
+          unless $node && $node->{kind} eq $parent_kind{$kind};
+      }
     }
     if ($kind eq 'system') {
       $environment = _label($data->{environment} // 'Produktion', 60);

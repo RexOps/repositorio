@@ -90,6 +90,6 @@ export function Labeled({ name, children }: { name: string; children: ReactNode 
 
 export function nodePath(node: InfraNode, byId: Map<string, InfraNode>) {
   const parent = node.parentId ? byId.get(node.parentId) : undefined;
-  if (!parent) return node.name;
+  if (!parent) return node.kind === "service" ? `Nicht zugeordnet / ${node.name}` : node.name;
   return `${parent.name} / ${node.name}`;
 }

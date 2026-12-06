@@ -29,12 +29,19 @@ sub initialize {
       parent_id bigint REFERENCES repositorio_infrastructure_nodes (id),
       name text NOT NULL,
       environment text,
-      CHECK ((kind = 'group') = (parent_id IS NULL)),
+      CONSTRAINT repositorio_infrastructure_nodes_parent_check CHECK (
+        (kind = 'group' AND parent_id IS NULL)
+        OR (kind IN ('system', 'project') AND parent_id IS NOT NULL)
+        OR kind = 'service'
+      ),
       CHECK ((kind = 'system') = (environment IS NOT NULL))
     )
   });
   $dbh->do(q{
     DO $migration$
+    DECLARE
+      constraint_name text;
+      index_schema text;
     BEGIN
       IF EXISTS (
         SELECT 1 FROM pg_constraint
@@ -47,12 +54,46 @@ sub initialize {
           ADD CONSTRAINT repositorio_infrastructure_nodes_kind_check
             CHECK (kind IN ('group', 'system', 'service', 'project'));
       END IF;
+      FOR constraint_name IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'repositorio_infrastructure_nodes'::regclass
+          AND contype = 'c'
+          AND conname <> 'repositorio_infrastructure_nodes_parent_check'
+          AND position('parent_id' in pg_get_constraintdef(oid)) > 0
+      LOOP
+        EXECUTE format('ALTER TABLE repositorio_infrastructure_nodes DROP CONSTRAINT %I', constraint_name);
+      END LOOP;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'repositorio_infrastructure_nodes'::regclass
+          AND conname = 'repositorio_infrastructure_nodes_parent_check'
+      ) THEN
+        ALTER TABLE repositorio_infrastructure_nodes
+          ADD CONSTRAINT repositorio_infrastructure_nodes_parent_check CHECK (
+            (kind = 'group' AND parent_id IS NULL)
+            OR (kind IN ('system', 'project') AND parent_id IS NOT NULL)
+            OR kind = 'service'
+          );
+      END IF;
+      SELECT n.nspname INTO index_schema
+      FROM pg_class c
+      JOIN pg_index i ON i.indexrelid = c.oid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE i.indrelid = 'repositorio_infrastructure_nodes'::regclass
+        AND c.relname = 'repositorio_infrastructure_node_name'
+        AND position('service' in pg_get_indexdef(c.oid)) = 0;
+      IF index_schema IS NOT NULL THEN
+        EXECUTE format('DROP INDEX %I.%I', index_schema, 'repositorio_infrastructure_node_name');
+      END IF;
     END
     $migration$
   });
   $dbh->do(q{
     CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_name
-    ON repositorio_infrastructure_nodes (COALESCE(parent_id, 0), lower(name))
+    ON repositorio_infrastructure_nodes (
+      COALESCE(parent_id, CASE WHEN kind = 'service' THEN -1::bigint ELSE 0::bigint END),
+      lower(name)
+    )
   });
   $dbh->do(q{
     CREATE TABLE IF NOT EXISTS repositorio_infrastructure_links (

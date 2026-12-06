@@ -25,17 +25,19 @@ function Overview({ data, tree, scans, environment, editable }: {
   const [selectedEnvironment, setEnvironment] = useState(environment ?? "");
   const [severity, setSeverity] = useState<Severity | "">("");
   const [scanStatus, setScanStatus] = useState("");
-  const groups = tree.children.get(null) ?? [];
+  const unassignedFilter = "__unassigned__";
+  const groups = (tree.children.get(null) ?? []).filter(node => node.kind === "group");
   const systems = data.nodes.filter(node => node.kind === "system");
-  const entries = data.nodes.filter(node => node.kind === "system" || node.kind === "project");
+  const unassignedServices = data.nodes.filter(node => node.kind === "service" && !node.parentId);
+  const entries = data.nodes.filter(node => node.kind === "system" || node.kind === "project" || (node.kind === "service" && !node.parentId));
   const environments = [...new Set(systems.flatMap(node => node.environment ? [node.environment] : []))].sort();
   const q = query.trim().toLocaleLowerCase();
   const inventory = entries.flatMap(node => {
-    if ((group && group !== node.parentId) || (selectedEnvironment && selectedEnvironment !== node.environment)) return [];
+    if ((group === unassignedFilter ? node.parentId !== null : group && group !== node.parentId) || (selectedEnvironment && selectedEnvironment !== node.environment)) return [];
     const services = tree.children.get(node.id) ?? [];
-    const owner = tree.byId.get(node.parentId ?? "")?.name ?? "";
+    const owner = node.parentId ? (tree.byId.get(node.parentId)?.name ?? "") : "";
     const summary = scanSummary([node, ...services], scans);
-    if (q && ![node.name, owner, ...services.map(item => item.name), ...summary.cves.map(item => item.id)].some(value => value.toLocaleLowerCase().includes(q))) return [];
+    if (q && ![node.name, owner || "Nicht zugeordnet", ...services.map(item => item.name), ...summary.cves.map(item => item.id)].some(value => value.toLocaleLowerCase().includes(q))) return [];
     if (severity && !summary.cves.some(cve => cve.severity === severity)) return [];
     const status = summary.scanned === summary.total ? "complete" : summary.scanned ? "partial" : "missing";
     if (scanStatus && status !== scanStatus) return [];
@@ -45,7 +47,7 @@ function Overview({ data, tree, scans, environment, editable }: {
   const summary = scanSummary(targets, scans);
   const filtered = Boolean(q || group || selectedEnvironment || severity || scanStatus);
   const counts = [
-    { label: "Gruppen", number: filtered ? new Set(inventory.map(row => row.node.parentId)).size : groups.length, icon: Folder },
+    { label: "Gruppen", number: filtered ? new Set(inventory.flatMap(row => row.node.parentId ? [row.node.parentId] : [])).size : groups.length, icon: Folder },
     { label: "Systeme", number: inventory.filter(row => row.node.kind === "system").length, icon: Server },
     { label: "Dienste", number: summary.services, icon: Workflow },
     { label: "Softwareprojekte", number: inventory.filter(row => row.node.kind === "project").length, icon: Package },
@@ -66,11 +68,13 @@ function Overview({ data, tree, scans, environment, editable }: {
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_250px]">
       <section className={`${panel} min-w-0`}>
         <div className="border-b border-line p-4">
-          <h2 className="mb-3 font-semibold">Systeme und Softwareprojekte</h2>
+          <h2 className="mb-3 font-semibold">{unassignedServices.length ? "Systeme, Projekte und unzugeordnete Dienste" : "Systeme und Softwareprojekte"}</h2>
           <div className="flex flex-wrap items-end gap-2">
             <Labeled name="Suche"><input className={field} type="search" placeholder="Name oder CVE" value={query} onChange={event => setQuery(event.target.value)} /></Labeled>
             <Labeled name="Gruppe"><select className={field} value={group} onChange={event => setGroup(event.target.value)}>
-              <option value="">Alle Gruppen</option>{groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+              <option value="">Alle Gruppen</option>
+              {unassignedServices.length > 0 && <option value={unassignedFilter}>Nicht zugeordnet</option>}
+              {groups.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
             </select></Labeled>
             <Labeled name="Umgebung"><select className={field} value={selectedEnvironment} onChange={event => setEnvironment(event.target.value)}>
               <option value="">Alle Umgebungen</option>{environments.map(value => <option key={value} value={value}>{value}</option>)}
@@ -91,10 +95,13 @@ function Overview({ data, tree, scans, environment, editable }: {
             </tr></thead>
             <tbody className="divide-y divide-line">
               {inventory.map(({ node, services, owner, summary }) => <tr key={node.id}>
-                <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "tree", nodeId: node.id, view: node.kind === "project" ? "packages" : "tree" })}
+                <td className="px-4 py-3 align-top"><Link href={infraPath({ tab: "tree", nodeId: node.id, view: node.kind === "system" ? "tree" : "packages" })}
                   className={`${textLink} break-all font-mono`}>{node.name}</Link>
-                  <p className="mt-1 text-xs text-muted">{node.environment ?? "Softwareprojekt"}</p></td>
-                <td className="px-3 py-3 align-top">{owner}</td>
+                  <p className="mt-1 text-xs text-muted">{node.kind === "system" ? node.environment : node.kind === "project" ? "Softwareprojekt" : "Dienst · Kein System"}</p></td>
+                <td className="px-3 py-3 align-top">{owner || <>
+                  <span className="text-muted">Nicht zugeordnet</span>
+                  {editable && <Link href={infraPath({ tab: "tree", nodeId: node.id, view: "manage" })} className={`${textLink} block text-xs`}>System zuordnen</Link>}
+                </>}</td>
                 <td className="px-3 py-3 align-top"><ul className="space-y-1">
                   {services.map(service => <li key={service.id}><Link href={infraPath({ tab: "tree", nodeId: service.id, view: "packages" })}
                     className={`${textLink} break-all font-mono text-xs`}>{service.name}</Link></li>)}

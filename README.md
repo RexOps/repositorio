@@ -180,7 +180,8 @@ The tests create and clean up their own schema.
 
 Run `repositorio --db-init` when upgrading an existing admin database.
 Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
-systems, services, and software projects. A system can move to another group while keeping its
+systems, services, and software projects. Services can also be created without a
+system and assigned to a system later. A system can move to another group while keeping its
 services, scans and connections. Configure runtime connections with their direction
 and redundancy. The outage simulation uses these configured paths across groups.
 
