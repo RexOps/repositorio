@@ -1,4 +1,4 @@
-import { BarChart3, ChevronRight, Container, Folder, Layers3, Network, Shield } from "lucide-react";
+import { BarChart3, ChevronRight, Container, Folder, KeyRound, Layers3, Network, Shield } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { LogoutButton } from "./login-form";
@@ -10,6 +10,7 @@ const navigation = [
   { section: "registry", label: "Container-Registry", icon: Container },
   { section: "sicherheit", label: "CVE / OSV", icon: Shield },
   { section: "infrastruktur", label: "Infrastruktur", icon: Network },
+  { section: "tokens", label: "API-Tokens", icon: KeyRound },
 ];
 
 export function AdminFrame({ section = "", username, demo, children }: {

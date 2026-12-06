@@ -54,6 +54,60 @@ sub repositories {
   return $self->_render_repositories({TagStyle => 'TopDir', %{ $self->config }});
 }
 
+sub list_tokens {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db, $username) = @_;
+    return $self->render(json => {tokens => $db->list_api_tokens, username => $username});
+  });
+}
+
+sub create_token {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db, $username) = @_;
+    my $data = $self->req->json;
+    return $self->_token_error(400, 'Ungültige Eingabedaten.') unless ref($data) eq 'HASH';
+
+    my $name = $data->{name};
+    my $scope = $data->{scope} // 'infrastructure';
+    my $days = $data->{expiresInDays};
+    $days = Rex::Repositorio::Database->DEFAULT_TOKEN_DAYS if !defined($days) || $days eq '';
+
+    return $self->_token_error(400, 'Gib einen Token-Namen mit 1 bis 120 Zeichen ein.')
+      unless defined($name) && !ref($name) && $name =~ /\S/ && length($name) <= 255;
+    return $self->_token_error(400, 'Wähle als Scope „infrastructure“ oder „admin“.')
+      unless !ref($scope) && ($scope eq 'infrastructure' || $scope eq 'admin');
+    return $self->_token_error(400, 'Die Gültigkeit muss zwischen 1 und 365 Tagen liegen.')
+      unless !ref($days) && $days =~ /\A[1-9][0-9]{0,2}\z/
+      && $days >= Rex::Repositorio::Database->MIN_TOKEN_DAYS
+      && $days <= Rex::Repositorio::Database->MAX_TOKEN_DAYS;
+
+    my $created = eval {
+      $db->create_api_token($username, $name, scope => $scope, expires_in_days => 0 + $days, config => $self->config);
+    };
+    return $self->_token_error(400, 'Der API-Token konnte nicht erstellt werden.') unless $created;
+    return $self->render(status => 201, json => $created);
+  });
+}
+
+sub revoke_token {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my ($db) = @_;
+    my $id = $self->stash('id');
+    return $self->_token_error(400, 'Ungültige Token-ID.')
+      unless defined($id) && !ref($id) && $id =~ /\A[1-9][0-9]{0,18}\z/;
+    return $self->_token_error(404, 'API-Token nicht gefunden.') unless $db->revoke_api_token($id);
+    return $self->rendered(204);
+  });
+}
+
+sub _token_error {
+  my ($self, $status, $message) = @_;
+  return $self->render(status => $status, json => {error => $message});
+}
+
 sub _render_repositories {
   my ($self, $config, $username) = @_;
   my %config = %$config;
@@ -128,14 +182,16 @@ sub _database_config {
 }
 
 sub _with_session {
-  my ($self, $callback) = @_;
-  my ($token) = ($self->req->headers->authorization // '') =~ /\ABearer ([0-9a-f]{64})\z/iaa;
+  my ($self, $callback, %opts) = @_;
+  my ($token) = ($self->req->headers->authorization // '') =~ /\ABearer ([A-Za-z0-9._-]+)\z/iaa;
   return $self->_unauthorized unless defined $token;
+  my $required_scope = $opts{scope} // 'admin';
   return $self->_with_database(sub {
     my ($db) = @_;
-    my $username = $db->session_user($token);
-    return $self->_unauthorized unless defined $username;
-    return $callback->($db, $username);
+    my $auth = $db->authenticate_bearer($token, $self->config);
+    return $self->_unauthorized unless $auth;
+    return $self->_forbidden unless $auth->{scope} eq 'admin' || $auth->{scope} eq $required_scope;
+    return $callback->($db, $auth->{username}, $auth);
   });
 }
 
@@ -143,6 +199,11 @@ sub _unauthorized {
   my ($self) = @_;
   $self->res->headers->www_authenticate('Bearer realm="Repositorio Admin"');
   return $self->render(status => 401, json => {error => 'Authentication required'});
+}
+
+sub _forbidden {
+  my ($self) = @_;
+  return $self->render(status => 403, json => {error => 'Insufficient token scope'});
 }
 
 sub _with_database {

@@ -15,7 +15,7 @@ sub overview {
   return $self->_with_session(sub {
     my ($db, $username) = @_;
     return $self->render(json => { %{ $db->infrastructure->overview }, username => $username });
-  });
+  }, scope => 'infrastructure');
 }
 
 sub save_node {
@@ -63,7 +63,7 @@ sub save_node {
     my $node = $store->save_node($id, $kind, $parent, $name, $environment, $external_id);
     return $self->_error(409, 'Dieser Name oder diese externe Kennung wird bereits verwendet.') unless $node;
     return $self->render(status => (defined($id) ? 200 : 201), json => $node);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub delete_node {
@@ -78,7 +78,7 @@ sub delete_node {
     return $self->_error(404, 'Eintrag nicht gefunden.') if $result eq 'not_found';
     return $self->_error(409, 'Der Eintrag enthält noch untergeordnete Einträge.') if $result eq 'has_children';
     return $self->rendered(204);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub save_position {
@@ -94,7 +94,7 @@ sub save_position {
     return $self->_error(409, 'Der Eintrag liegt inzwischen auf einer anderen Ebene.')
       unless $store->save_position($id, @{$data}{qw(parentId x y)});
     return $self->rendered(204);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub _coordinate {
@@ -129,7 +129,7 @@ sub save_link {
     }
     return $self->_error(409, 'Diese Verbindung existiert bereits.') unless $link;
     return $self->render(json => $link);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub delete_link {
@@ -140,7 +140,7 @@ sub delete_link {
     return $self->_error(400, 'Ungültige Verbindung.') unless _id($id);
     return $self->_error(404, 'Verbindung nicht gefunden.') unless $store->delete_link($id);
     return $self->rendered(204);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub upload {
@@ -162,7 +162,7 @@ sub upload {
     my $job = $store->create_import($target, $filename, $bytes, $inventory);
     $self->_scan($job);
     return $self->render(status => 202, json => {id => $job->{id}});
-  });
+  }, scope => 'infrastructure');
 }
 
 sub import_details {
@@ -174,7 +174,7 @@ sub import_details {
     my $details = $store->import_details($id);
     return $self->_error(404, 'Import nicht gefunden.') unless $details;
     return $self->render(json => $details);
-  });
+  }, scope => 'infrastructure');
 }
 
 sub rescan {
@@ -187,7 +187,7 @@ sub rescan {
     return $self->_error(409, 'Der Import fehlt oder wird bereits gescannt.') unless $job;
     $self->_scan($job);
     return $self->render(status => 202, json => {id => $job->{id}});
-  });
+  }, scope => 'infrastructure');
 }
 
 sub _scan {

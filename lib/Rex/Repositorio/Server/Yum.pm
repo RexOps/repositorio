@@ -44,6 +44,9 @@ sub startup {
     if ($database) {
       $admin->post('/session')->to('admin#login');
       $admin->delete('/session')->to('admin#logout');
+      $admin->get('/tokens')->to('admin#list_tokens');
+      $admin->post('/tokens')->to('admin#create_token');
+      $admin->delete('/tokens/:id')->to('admin#revoke_token');
       $admin->post('/mirrors')->to('manage#add_mirror');
       $admin->put('/mirrors/download')->to('manage#update_mirror_download');
       $admin->get('/operations')->to('manage#operations');

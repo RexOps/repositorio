@@ -8,12 +8,19 @@ use JSON::XS ();
 use Rex::Repositorio::Errata::Catalog;
 use Rex::Repositorio::Errata::OSV;
 use Rex::Repositorio::Infrastructure;
+use Rex::Repositorio::JWT;
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Try::Tiny;
 
 # VERSION
 
-use constant SESSION_SECONDS => 8 * 60 * 60;
+use constant {
+  SESSION_SECONDS         => 8 * 60 * 60,
+  DEFAULT_TOKEN_DAYS      => 90,
+  MIN_TOKEN_DAYS          => 1,
+  MAX_TOKEN_DAYS          => 365,
+  LAST_USED_TOUCH_SECONDS => 60,
+};
 
 my $operation_state = q{
   CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
@@ -95,6 +102,33 @@ sub initialize {
     $dbh->do(q{
       CREATE INDEX IF NOT EXISTS repositorio_sessions_expiry
         ON repositorio_sessions (expires_at)
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_settings (
+        key text PRIMARY KEY,
+        value text NOT NULL
+      )
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_api_tokens (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        jti text NOT NULL UNIQUE,
+        name text NOT NULL,
+        username text NOT NULL REFERENCES repositorio_admins (username) ON DELETE CASCADE,
+        scope text NOT NULL CHECK (scope IN ('admin', 'infrastructure')),
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at timestamptz NOT NULL,
+        last_used_at timestamptz,
+        revoked_at timestamptz
+      )
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_api_tokens_username
+        ON repositorio_api_tokens (username, id DESC)
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_api_tokens_expiry
+        ON repositorio_api_tokens (expires_at)
     });
     $dbh->do(q{
       CREATE TABLE IF NOT EXISTS repositorio_operations (
@@ -556,6 +590,161 @@ sub revoke_session {
   my ($self, $token) = @_;
   return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
   $self->{dbh}->do('DELETE FROM repositorio_sessions WHERE token_hash = ?', undef, sha256_hex($token));
+}
+
+sub jwt_secret {
+  my ($self, $config) = @_;
+  my $env_secret = $ENV{REPOSITORIO_JWT_SECRET};
+  if (defined $env_secret && length $env_secret) {
+    die 'REPOSITORIO_JWT_SECRET must be at least ' . Rex::Repositorio::JWT->MIN_SECRET_BYTES . " bytes\n"
+      if length($env_secret) < Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+    return $env_secret;
+  }
+
+  my $conf_secret = ref($config) eq 'HASH' ? $config->{JwtSecret} : undef;
+  if (defined $conf_secret && !ref($conf_secret) && length $conf_secret) {
+    die 'JwtSecret must be at least ' . Rex::Repositorio::JWT->MIN_SECRET_BYTES . " bytes\n"
+      if length($conf_secret) < Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+    return $conf_secret;
+  }
+
+  my ($secret) = $self->{dbh}->selectrow_array("SELECT value FROM repositorio_settings WHERE key = 'jwt_secret'");
+  return $secret if defined $secret && length($secret) >= Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+
+  require Crypt::URandom;
+  my $generated = unpack 'H*', Crypt::URandom::urandom(32);
+  $self->{dbh}->do(q{
+    INSERT INTO repositorio_settings (key, value) VALUES ('jwt_secret', ?)
+    ON CONFLICT (key) DO NOTHING
+  }, undef, $generated);
+  ($secret) = $self->{dbh}->selectrow_array("SELECT value FROM repositorio_settings WHERE key = 'jwt_secret'");
+  return $secret;
+}
+
+sub create_api_token {
+  my ($self, $username, $name, %opts) = @_;
+  $username = _username($username);
+  die "Use a valid administrator username\n" unless defined $username;
+
+  $name = _token_name($name);
+  die "Use a token name with 1-120 characters\n" unless defined $name;
+
+  my $scope = $opts{scope} // 'infrastructure';
+  die "Token scope must be 'infrastructure' or 'admin'\n"
+    unless !ref($scope) && ($scope eq 'infrastructure' || $scope eq 'admin');
+
+  my $days = $opts{expires_in_days} // DEFAULT_TOKEN_DAYS;
+  die 'Token expiration must be an integer between ' . MIN_TOKEN_DAYS . ' and ' . MAX_TOKEN_DAYS . " days\n"
+    unless defined($days) && !ref($days) && $days =~ /\A[0-9]+\z/
+    && $days >= MIN_TOKEN_DAYS && $days <= MAX_TOKEN_DAYS;
+
+  my ($exists) = $self->{dbh}->selectrow_array('SELECT 1 FROM repositorio_admins WHERE username = ?', undef, $username);
+  die "Administrator '$username' does not exist\n" unless $exists;
+
+  require Crypt::URandom;
+  my $jti = unpack 'H*', Crypt::URandom::urandom(16);
+  my $now = time;
+  my $exp = $now + ($days * 86400);
+  my $secret = $self->jwt_secret($opts{config});
+  my $jwt = Rex::Repositorio::JWT->encode({
+    iss   => Rex::Repositorio::JWT->ISSUER,
+    sub   => $username,
+    jti   => $jti,
+    scope => $scope,
+    iat   => $now,
+    exp   => $exp,
+  }, $secret);
+
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    INSERT INTO repositorio_api_tokens (jti, name, username, scope, expires_at)
+    VALUES (?, ?, ?, ?, to_timestamp(?))
+    RETURNING id::text, name, username, scope,
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
+      to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "expiresAt"
+  }, undef, $jti, $name, $username, $scope, $exp);
+
+  $row->{status} = 'active';
+  $row->{lastUsedAt} = undef;
+  $row->{revokedAt} = undef;
+  $row->{token} = $jwt;
+  return $row;
+}
+
+sub list_api_tokens {
+  my ($self) = @_;
+  return $self->{dbh}->selectall_arrayref(q{
+    SELECT id::text, name, username, scope,
+      CASE
+        WHEN revoked_at IS NOT NULL THEN 'revoked'
+        WHEN expires_at <= CURRENT_TIMESTAMP THEN 'expired'
+        ELSE 'active'
+      END AS status,
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
+      to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "expiresAt",
+      to_char(last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastUsedAt",
+      to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "revokedAt"
+      FROM repositorio_api_tokens
+     ORDER BY id DESC
+  }, {Slice => {}});
+}
+
+sub revoke_api_token {
+  my ($self, $id) = @_;
+  return unless defined($id) && !ref($id) && $id =~ /\A[1-9][0-9]{0,18}\z/;
+  my ($revoked) = $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_api_tokens
+       SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
+     WHERE id = ?
+    RETURNING id::text
+  }, undef, $id);
+  return $revoked;
+}
+
+sub authenticate_bearer {
+  my ($self, $token, $config) = @_;
+  return unless defined $token && !ref($token) && length($token);
+
+  if ($token =~ /\A[0-9a-f]{64}\z/i) {
+    my $username = $self->session_user(lc $token);
+    return unless defined $username;
+    return {username => $username, scope => 'admin', authType => 'session'};
+  }
+
+  return unless $token =~ /\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/;
+  my $secret = try { $self->jwt_secret($config) };
+  return unless defined $secret;
+
+  my $claims = Rex::Repositorio::JWT->decode($token, $secret);
+  return unless $claims;
+
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    SELECT id::text, username, scope
+      FROM repositorio_api_tokens
+     WHERE jti = ? AND username = ? AND scope = ?
+       AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+  }, undef, $claims->{jti}, $claims->{sub}, $claims->{scope});
+  return unless $row;
+
+  $self->{dbh}->do(q{
+    UPDATE repositorio_api_tokens
+       SET last_used_at = CURRENT_TIMESTAMP
+     WHERE id = ?
+       AND (last_used_at IS NULL OR last_used_at < CURRENT_TIMESTAMP - CAST(? AS integer) * INTERVAL '1 second')
+  }, undef, $row->{id}, LAST_USED_TOUCH_SECONDS);
+
+  return {
+    username => $row->{username},
+    scope    => $row->{scope},
+    authType => 'jwt',
+    tokenId  => $row->{id},
+  };
+}
+
+sub _token_name {
+  my ($value) = @_;
+  return if !defined($value) || ref($value) || $value =~ /[\x00-\x1f\x7f]/;
+  $value =~ s/\A\s+|\s+\z//g;
+  return length($value) && length($value) <= 120 ? $value : undef;
 }
 
 sub _username {
