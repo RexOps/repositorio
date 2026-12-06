@@ -1,92 +1,166 @@
-## repositorio - A tool to mirror and administrate linux repositories.
+# Repositorio
 
-repositorio is a tool to mirror and administrate linux repositories and to tag them.
+Repositorio is a tool to mirror, manage, snapshot, and serve Linux package repositories and Docker/OCI container images. It also provides a web Admin UI for vulnerability checks (CVE/OSV), SBOM scanning, infrastructure topology modeling, and outage impact simulation.
 
-This is the master branch of the development repository. In this branch you'll find all the new stuff that is work-in-progress.
+With Repositorio, you can mirror upstream APT, YUM/RPM-MD, and openSUSE repositories locally, create reproducible hardlink snapshots for production servers, host custom package repositories, and track vulnerabilities across both mirrored packages and deployed services.
 
-### Development with Perl 5.44.0
+![Repositories overview in the Repositorio Admin UI](doc/screenshots/admin-repositories.png)
 
-With Nix and [devenv](https://devenv.sh/getting-started/) installed, run
-`devenv shell` from the project directory. The shell provides Perl 5.44.0,
-the project's CPAN dependencies, and Dist::Zilla. The first run may take a
-while because Nix builds Perl and its modules from source.
+![Infrastructure service tree and topology map in the Repositorio Admin UI](doc/screenshots/admin-infrastructure-topology.png)
 
-```sh
-perl -v
-prove -l t
-dzil build
-```
+## Features
 
-From outside the shell, run `devenv test` to check the Perl version and run
-the test suite.
+### Package Repository Mirroring and Custom Repositories
+- **Supported formats**: `Apt` (Debian, Ubuntu), `Yum` (RPM-MD), `OpenSuSE` (Leap and Tumbleweed), and `Plain`.
+- **Integrity and compression**:
+  - APT mirrors verify indexes and packages against the strongest available checksum and support `Packages.xz` (requires `xz`).
+  - `Yum` and `OpenSuSE` mirror RPM-MD metadata, preserve upstream metadata signatures and keys, and support Zstandard-compressed primary metadata (requires `zstd`).
+  - YaST (`OpenSuSE`) is mirror-only; custom repositories for SuSE systems are created in `Yum` format.
+- **Custom repositories**: Initialize local repositories (`--init`), add or remove packages (`--add-file`, `--remove-file`), and optionally sign repositories with GPG.
+- **Download controls**: Configure parallel package downloads (`1`–`16`, default `1`), address family (`ipv4`, `ipv6`, or `both`), and inactivity timeout (default `120` seconds, automatic reconnect and retry up to 3 timeouts).
+- **Resilient syncs**: Cancel running mirror jobs at safe checkpoints, resume interrupted syncs while reusing already verified files, view live transfer progress, and create mirrors from built-in distribution presets.
 
-### Admin UI
+### Snapshots and Tagging
+- Every repository stores its current mirrored state under the `head` tag by default.
+- Create immutable, hardlink-based snapshots (`--tag`, `--clonetag`, or in the Admin UI) to keep consistent package states for staging and production servers without duplicating package files on disk.
 
-The Next.js app in `admin/` provides a signed-in repository inventory
-and admin screens for mirrors and snapshots, statistics, Docker/OCI registries,
-and package security. It runs on Node.js 22 or later. The Perl backend uses
-PostgreSQL for administrators, sessions, repository definitions, and the admin
-operation history.
+### Docker and OCI Container Registry
+- Built-in Distribution API V2 registry (`type = Docker`, stored in `oci/`).
+- Supports optional HTTP authentication via `auth_user` and `auth_password_file` (recommended behind HTTPS).
+- Browse images, tags, and manifests in the Admin UI and delete individual tags without removing shared manifests or other tags.
 
-#### Start the development stack
+### Admin Web UI
+- Built with Next.js (`admin/`) and backed by the Perl server and PostgreSQL.
+- Supports English and German (`next-intl`), Argon2id password hashing, and 8-hour sessions with explicit sign-out revocation.
+- Includes dedicated views for:
+  - **Repositories**: Inventory, local `head` state, and snapshots.
+  - **Mirror & Snapshots**: Distribution presets, manual syncs, cancel/resume, live download details, download settings, and snapshot management.
+  - **Statistics**: 30-day mirror run history and on-demand storage usage measurement (hardlinked files counted once per repository).
+  - **Container Registry**: Docker/OCI images, tags, and manifests.
+  - **CVE / OSV**: Standalone OSV catalog and mirror package checks.
+  - **Infrastructure**: Service Tree, interactive topology map, outage simulation, and SBOM import/scanning.
+  - **API Tokens**: Scoped JWT token creation and revocation.
 
-Run the stack from the project directory with devenv 2.
+### Vulnerability Tracking (CVE / OSV and RPM `updateinfo`)
+- **Standalone OSV Catalog**: Download and search [OSV](https://osv.dev/) advisories for Linux distributions and package ecosystems (such as Debian, Ubuntu, Rocky Linux, Maven, Go, and npm) without configuring a mirror.
+- **Mirror Package Check**: Query a specific package name, version, and architecture against a local mirror or snapshot (`head` or a named tag) via the Admin UI, CLI (`--errata`, `--errata-json`), or HTTP API (`format=details`).
+- **Clear finding states**: Reports `affected`, `no_known_issues`, or `unknown`, distinguishes fixes present in the tag (`fix_mirrored`) from missing or unpublished fixes, and combines OSV data with RPM `updateinfo` metadata when available.
+
+### Infrastructure Service Tree, SBOMs, and Outage Simulation
+- **Service Tree**: Organize infrastructure into groups, systems, services (including unassigned services), and software projects.
+- **Interactive Topology & Outage Simulation**: Model runtime connections (`forwards_to`, `calls`, `depends_on`) with redundancy/impact rules across groups and simulate outages to inspect affected nodes and call paths.
+- **SBOM Import & Scanning**: Upload CycloneDX JSON or SPDX 2.x files (`.spdx`, `.spdx.json`, up to 10 MiB). The backend scans imported SBOMs asynchronously with `trivy sbom`, aggregates distinct CVEs per scope, tracks scan coverage, and renders collapsible package dependency and "Required by" trees.
+
+### Scoped JWT API Tokens and Automation
+- Create HS256 JWT API tokens with `infrastructure` (Service Tree and SBOM uploads) or `admin` (full access) scope via the Admin UI or CLI (`--token-create`, `--token-list`, `--token-revoke`).
+- Use the helper scripts in `scripts/` for CI and host automation:
+  - [scripts/upload-project-sbom.sh](scripts/upload-project-sbom.sh) — generate and upload a CycloneDX SBOM from a local project directory.
+  - [scripts/upload-docker-container-sboms.sh](scripts/upload-docker-container-sboms.sh) — export and upload CycloneDX SBOMs for running Docker containers.
+
+## Kubernetes Integration (`repositorio-k8s`)
+
+For Kubernetes environments, the companion project [repositorio-k8s](https://github.com/RexOps/repositorio-k8s) continuously synchronizes cluster workloads and SBOMs into Repositorio's Service Tree.
+
+`repositorio-k8s` builds into a single static Go binary with two runtime modes and requires no Custom Resource Definitions (CRDs):
+
+- **Controller (`Deployment`)**: Watches Kubernetes `Node`, `Pod`, and `ReplicaSet` resources in real time (with optional `Lease`-based leader election) and reconciles Repositorio's `group` (cluster) -> `system` (compute node) -> `service` (pod/container) hierarchy across rollouts and pod migrations.
+- **Node Agent (`DaemonSet`)**: Runs on compute nodes and uses embedded Syft to generate deterministic CycloneDX JSON SBOMs for the host root filesystem and running container images, deduplicating uploads by SHA-256 digest.
+
+It authenticates against Repositorio with an `infrastructure`-scoped JWT API token (including support for automatic token file rotation) and can be deployed via Kustomize or Helm. See the [repositorio-k8s repository](https://github.com/RexOps/repositorio-k8s) for manifests, chart values, and setup instructions.
+
+## Development Setup
+
+### Prerequisites
+
+Install [Nix](https://nixos.org/download/) and [devenv](https://devenv.sh/getting-started/) (devenv 2).
+
+From [devenv.nix](devenv.nix), the development environment provides:
+- Perl `5.44.0` with all required CPAN dependencies and `Dist::Zilla`
+- Node.js `22` (configured for `admin/`)
+- PostgreSQL `17`
+- `trivy`, `git`, `xz`, and `zstd`
+
+The first `devenv` run may take a while because Nix builds Perl `5.44.0` and its CPAN modules from source.
+
+### Start the Full Development Stack
+
+Start PostgreSQL, the Perl backend, and the Next.js Admin UI in development mode from the repository root:
 
 ```sh
 devenv up
 ```
 
-This starts PostgreSQL on `127.0.0.1`, initializes or upgrades the local database,
-starts the Perl backend, and runs Next.js in development mode. Frontend
-dependencies are installed from `admin/package-lock.json` on the first run and
-when it changes. The frontend logs its URL, normally
-`http://127.0.0.1:3001/admin`.
+What `devenv up` does:
+1. Starts PostgreSQL `17` on `127.0.0.1`. The preferred port is `5432`, or `DatabasePort` if set in [repositorio.conf](repositorio.conf). If the preferred port is busy, `devenv` selects the next free port automatically.
+2. Provisions a `scram-sha-256` password for your local PostgreSQL role under `.devenv/state/repositorio/` (unless `REPOSITORIO_DB_PASSWORD` is already set for an existing role password), runs `repositorio --db-init`, and starts the Perl backend on loopback (port `3002` or the next free port).
+3. Installs frontend dependencies from `admin/package-lock.json` when missing or changed, and starts Next.js in dev mode (normally `http://127.0.0.1:3001/admin`).
 
-Set `DatabasePort = 55432` in the project-root `repositorio.conf` to change the
-preferred development PostgreSQL port. The default is 5432. If the preferred
-port is busy, devenv selects the next free port and Repositorio uses that same
-port. The backend logs the actual address at startup. Both HTTP services also
-use loopback and automatic port selection.
-
-The local database uses password authentication over TCP. On first startup with
-TCP, the backend provisions a password for the devenv database role and stores
-it under `.devenv/state/repositorio/` with restricted file permissions. If the
-role already has a password set outside devenv, provide it using
-`REPOSITORIO_DB_PASSWORD`.
-
-While the stack is running, create an administrator once in a second terminal.
+While the stack is running, create an administrator account once in a second terminal:
 
 ```sh
 devenv shell -- perl bin/repositorio --admin-create=admin
 ```
 
-The database persists under `.devenv/state/postgres/` and downloaded packages
-under `.devenv/state/repositorio/packages/`.
-Use Ctrl-C to stop the stack, or `devenv down` if started with `devenv up -d`.
+Local state persists under `.devenv/state/postgres/` and downloaded packages under `.devenv/state/repositorio/packages/`. Stop the stack with `Ctrl-C`, or with `devenv down` if started via `devenv up -d`.
 
-#### Start the services manually
+### Admin UI Preview Without a Backend (Demo Mode)
 
-Create a PostgreSQL database and give the Repositorio role permission to create
-tables in its schema. For a database that accepts TCP connections, set these
-options in `repositorio.conf`.
+To preview the Admin UI with built-in sample data and no Perl backend or PostgreSQL:
+
+```sh
+cd admin
+npm ci
+REPOSITORIO_DEMO=1 npm run dev
+```
+
+Ensure `REPOSITORIO_API_URL` is unset when starting demo mode, then open `http://127.0.0.1:3001/admin`.
+
+### Tests, Type Checks, and Packaging
+
+Run the Perl version check and Perl test suite:
+
+```sh
+devenv test
+```
+
+Or run commands inside the development shell:
+
+```sh
+devenv shell
+perl -v
+prove -l t
+dzil build
+```
+
+To include the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN` (and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`). The test suite creates and cleans up its own schema.
+
+Run the Admin UI type checks and unit tests inside `admin/`:
+
+```sh
+devenv shell -- sh -c 'cd admin && npm run typecheck && node --test test/*.test.mjs'
+```
+
+## Manual and Production Setup
+
+### PostgreSQL Configuration
+
+Create a PostgreSQL database and grant the Repositorio database role permission to create tables in its schema. Configure TCP settings in `/etc/rex/repositorio.conf` (or `./repositorio.conf`):
 
 ```text
 DatabaseName = repositorio
 DatabaseHost = db.example.net
-DatabasePort = 55432
+DatabasePort = 5432
 DatabaseUser = repositorio
 DatabaseSSLMode = verify-full
 ```
 
-`DatabaseName` enables the database. If omitted, the host and port default to
-`127.0.0.1` and 5432 respectively. Provide the password through
-`REPOSITORIO_DB_PASSWORD` or a libpq password file. For TLS with
-`verify-full`, configure the CA trusted by libpq. PostgreSQL's own
-`listen_addresses`, `port` and `pg_hba.conf` control server-side TCP access.
+- `DatabaseName` enables PostgreSQL storage. When omitted, `DatabaseHost` defaults to `127.0.0.1` and `DatabasePort` defaults to `5432`.
+- Supply the password via `REPOSITORIO_DB_PASSWORD` or a libpq password file (`PGPASSFILE`). For `DatabaseSSLMode = verify-full`, make sure the CA is trusted by libpq.
+- Alternatively, set `REPOSITORIO_DB_DSN` and `REPOSITORIO_DB_USER`; an explicit DSN takes precedence over `repositorio.conf`.
 
-Existing deployments can continue to specify the full connection through
-`REPOSITORIO_DB_DSN` and `REPOSITORIO_DB_USER`. The explicit DSN takes
-precedence over the database settings in `repositorio.conf`.
+### Database Initialization, Import, Users, and Tokens
+
+Run the database management commands:
 
 ```sh
 repositorio --db-init
@@ -94,72 +168,29 @@ repositorio --db-import
 repositorio --admin-create=admin
 ```
 
-Run the import with the existing `repositorio.conf` in place. It copies whole
-`<Repository ...>` blocks, including Docker and OSV settings, updates matching
-names, and preserves database-only definitions. With a database configured, PostgreSQL is
-the source for repository definitions. Global settings such as
-`RepositoryRoot`, `TagStyle`, and logging still come from the file. The
-built-in server reads repository definitions at startup and must be restarted
-after a new import. Installations without a database continue to read repository
-definitions from `repositorio.conf`.
+- `--db-init`: Creates or upgrades the PostgreSQL schema (including operation history, download progress, Infrastructure/SBOM tables, and API tokens). Run `--db-init` again after upgrading Repositorio.
+- `--db-import`: Imports `<Repository ...>` blocks (including Docker and OSV settings) from `repositorio.conf` into PostgreSQL, updates matching names, and preserves database-only definitions. Global settings such as `RepositoryRoot`, `TagStyle`, and logging continue to come from `repositorio.conf`. Restart the built-in server after importing. Installations without a database continue reading repository definitions from `repositorio.conf`.
+- `--admin-create=NAME`: Prompts for a password with confirmation on an interactive terminal, or reads one line from `stdin` for scripted setup. Passwords are hashed with Argon2id.
 
-The administrator command prompts for a password and asks for confirmation on
-an interactive terminal. For provisioning via a pipe, it reads one line from
-standard input. Passwords are hashed with Argon2id. Sessions expire after eight
-hours and are revoked when the user signs out.
+Manage scoped HS256 JWT API tokens from the CLI (or via **API Tokens** in the Admin UI):
 
-Run `repositorio --db-init` again when upgrading an existing admin database
-to apply the operation history and download progress schema. Mirror syncs, snapshot creation and
-removal, mirror removal, storage measurements, and OSV imports run in subprocesses of the Perl
-server. Their status is shown in the admin UI. The statistics cover mirror runs
-started from the admin UI. Storage is measured on request and counts shared
-hardlinks once per repository.
+```sh
+repositorio --token-create=k8s-prod-controller --token-user=admin --token-scope=infrastructure --token-days=90
+repositorio --token-list
+repositorio --token-revoke=1
+```
 
-Adding a mirror in the admin UI starts its first sync. The Mirror & Snapshots
-page shows the current sync status and lets you cancel and resume a sync.
-Cancellation takes effect at the next safe download checkpoint. Resuming
-reuses complete packages that match the upstream metadata and downloads the
-interrupted file again. The new repository metadata is published only after
-the required downloads succeed.
+Available scopes are `infrastructure` (Service Tree and SBOMs) and `admin` (full access).
 
-Removing a mirror deletes its configuration, the current copy, and every snapshot.
-Removal is refused while another job for that repository is still queued or running,
-and it cannot be cancelled once it has started. `repositorio --db-import` can restore
-a definition that is still present in `repositorio.conf`. It does not restore the
-deleted files.
+### Start Backend and Frontend Manually
 
-Use **Download-Einstellungen** to choose IPv4, IPv6, or both for a mirror, its
-inactivity timeout in seconds, and how many package files to download at once.
-Parallel downloads accept a whole number from 1 to 16 and default to 1. By
-default, both address families are available and the timeout is 120 seconds.
-Unless overridden on the mirror, the server settings `DownloadLocalAddress` and
-`DownloadTimeout` apply. In a file configuration, set `ip_family` (`ipv4`,
-`ipv6`, or `both`), `download_timeout`, and `download_parallelism` in the
-repository block. After an idle timeout the download restarts on a new
-connection. Three timeouts on one file fail the job with the file and timeout
-in the error message. Use **Fortsetzen** to try again with the current settings.
-
-Open **Details** on a mirror job to see bytes transferred in the current run,
-the remaining package bytes, and every package file currently being downloaded.
-The package total becomes available after the mirror has read the indexes and
-checked existing files. Metadata and optional installer images are counted in
-transferred bytes and stay sequential.
-
-The registry screen uses the existing OCI store. It shows tags and manifests and
-can remove a specific tag while preserving the manifest and other tags.
-
-Under **CVE / OSV → OSV-Katalog**, download and update OSV advisories for
-distributions and package ecosystems such as Debian, Ubuntu, Maven, Go, and
-npm. No mirror is required. Search the downloaded data by package name and,
-where available, distribution release. Results include affected version ranges
-and known fixes from OSV. **Mirror-Paketprüfung** checks a specific package
-version against a local mirror or snapshot.
-
-Start the built-in server and run the frontend in another terminal.
+Start the built-in Perl backend:
 
 ```sh
 repositorio --server daemon -- --listen http://127.0.0.1:3000
 ```
+
+Start the Next.js Admin UI in another terminal (for production, run `npm run build && npm run start`):
 
 ```sh
 cd admin
@@ -167,182 +198,95 @@ npm ci
 REPOSITORIO_API_URL=http://127.0.0.1:3000 REPOSITORIO_COOKIE_SECURE=false npm run dev
 ```
 
-Open `http://127.0.0.1:3001/admin` and sign in with the administrator account.
-The cookie defaults to Secure for HTTPS deployments. The override above is for
-local HTTP testing. The Next.js scripts bind to loopback. For a UI preview
-without a backend, run `REPOSITORIO_DEMO=1 npm run dev` with no API URL set.
+Open `http://127.0.0.1:3001/admin` and sign in. Session cookies default to `Secure` for HTTPS deployments; set `REPOSITORIO_COOKIE_SECURE=false` only for local HTTP testing.
 
-To run the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN`
-and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`.
-The tests create and clean up their own schema.
+## Configuration and CLI Reference
 
-#### Infrastructure and SBOMs
+### Configuration File (`repositorio.conf`)
 
-Run `repositorio --db-init` when upgrading an existing admin database.
-Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
-systems, services, and software projects. Services can also be created without a
-system and assigned to a system later. A system can move to another group while keeping its
-services, scans and connections. Configure runtime connections with their direction
-and redundancy. The outage simulation uses these configured paths across groups.
+Repositorio looks for `./repositorio.conf`, `/etc/rex/repositorio.conf`, or `/usr/local/etc/rex/repositorio.conf`. See [repositorio.conf](repositorio.conf) for a full example.
 
-Use **SBOM-Import** to upload a CycloneDX JSON or SPDX 2.x file (JSON or tag-value,
-up to 10 MiB) and assign it to a system, service, or software project. You can
-create the import target from the same screen. The target can use any package
-repository. For example, generate an SBOM from a source checkout, a container
-image, or a host filesystem:
-
-```sh
-trivy fs --format cyclonedx --output project.cdx.json .
-trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4
-trivy rootfs --format cyclonedx --output system.cdx.json /
-```
-
-The backend runs `trivy sbom` asynchronously after each import. Install Trivy in
-the backend process's PATH or set `REPOSITORIO_TRIVY` to an absolute executable
-path. The development environment includes it. The server needs a writable
-Trivy cache and access to the configured vulnerability database repositories
-when the database needs updating. SBOM scans use Trivy's vulnerability database.
-The import remains available if a scan
-fails, and **Erneut versuchen** restarts the scan.
-
-Every scope counts distinct CVE IDs from the latest SBOM per target using the
-highest reported severity for each ID. Scan coverage shows how many targets
-have a completed scan. Package edges and file paths come from the SBOM where
-available. Runtime connections are configured in the Service Tree.
-
-### Need help?
-
-If you need help, feel free to join us on irc.freenode.net on channel #rex (this is the channel for all RexOps projects) or just post an issue in the tracker.
-
-### Supported Repositories
-
-Right now *yum*, *apt* and *yast (opensuse)* repositories are supported. It is also possible to query errata for packages if an errata database is present. See *errata* chapter for more information.
-
-Repositorio also serves Docker and OCI container images through the Distribution API V2.
-
-Use `type = OpenSuSE` to mirror openSUSE Leap and Tumbleweed repositories.
-Both `Yum` and `OpenSuSE` mirror RPM-MD metadata and preserve any upstream
-metadata signatures and keys. Install `zstd` on the mirror host to download
-packages from repositories with Zstandard-compressed primary metadata.
-
-YaST (OpenSuSE) repository support is only for mirroring. If you want to create custom repositories for your SuSE systems, repositorio will create yum repositories. You can add those repositories with the following command:
-
-```
-zypper ar -t YUM http://my-repo-server.domain.tld/head/my-repo/ my-repo
-```
-
-
-### Configuration
-
-To configure repositorio create a configuration file */etc/rex/repositorio.conf*. For an example file please see *repositorio.conf* file in this repository.
-
-```
+```text
 RepositoryRoot = /data/repositories
+TagStyle       = TopDir
 
 <Log4perl>
   config = log4perl.conf
 </Log4perl>
 
-
-# this will create the repository inside
-# /data/repositories/head/rex-centos-6-x86-64/CentOS/6/rex/x86_64
-<Repository rex-centos-6-x86-64>
-  url   = http://nightly.rex.linux-files.org/CentOS/6/rex/x86_64
-  local = rex-centos-6-x86-64/CentOS/6/rex/x86_64
-  type  = Yum
+<Repository debian-trixie>
+  url   = https://deb.debian.org/debian/
+  local = debian
+  type  = Apt
+  arch  = amd64
+  dist  = trixie
+  component = main
 </Repository>
 ```
 
-You also need to create a Log4perl configuration file. You can set the location in repositorio.conf file.
+Example `log4perl.conf`:
 
-```
-log4perl.rootLogger                    = DEBUG, FileAppndr1
-
+```text
+log4perl.rootLogger                    = INFO, FileAppndr1
 log4perl.appender.FileAppndr1          = Log::Log4perl::Appender::File
 log4perl.appender.FileAppndr1.filename = /var/log/repositorio.log
 log4perl.appender.FileAppndr1.layout   = Log::Log4perl::Layout::SimpleLayout
 ```
 
-### Mirror a repository
+### Mirroring Repositories
 
-To mirror a defined repository you can use the following command:
+Mirror a single repository or all configured repositories:
 
-```
-repositorio --mirror --repo=rex-centos-6-x86-64
-```
-
-To mirror every configured directory, you can use the **all** keyword.
-
-```
+```sh
+repositorio --mirror --repo=debian-trixie
 repositorio --mirror --repo=all
 ```
 
-APT mirrors verify indexes and packages against the strongest available
-checksum. Install `xz` on the mirror host to download packages from suites
-that publish their package index only as `Packages.xz`, such as Debian 13
-security updates.
+APT and RPM-MD mirrors refresh their release metadata on every run:
+- `--update-metadata`: Re-download index files even if they already match the current release.
+- `--update-files`: Re-download package files even if they already exist locally.
 
-APT and RPM-MD mirrors refresh their release metadata on every run.
-Use *--update-metadata* to also re-download index files that already match
-the current release.
+Download options can be set globally (`DownloadLocalAddress`, `DownloadTimeout`, `DownloadRetryCount`), per repository in `repositorio.conf` (`ip_family` as `ipv4`/`ipv6`/`both`, `download_timeout`, `download_parallelism`), or in the Admin UI under **Download settings**. After an idle timeout, Repositorio reconnects and retries up to 3 times per file.
 
-```
-repositorio --mirror --repo=rex-centos-6-x86-64 --update-metadata
-```
+Removing a mirror in the Admin UI deletes its configuration, local `head` state, and all snapshots (blocked while another job for that repository is queued or running). `repositorio --db-import` can restore a configuration still present in `repositorio.conf`, but not deleted files.
 
-To reload all package files of a repository there is the *--update-files* option.
+### Custom Repositories
 
-```
-repositorio --mirror --repo=rex-centos-6-x86-64 --update-files
-```
+Define a repository without an upstream `url`, initialize it, and manage packages:
 
-### Managing a repository
-
-If you need to create a custom repository, you can do this as well.
-
-Just add the repository to your configuration file:
-
-```
-<Repository custom-centos-6-x86-64>
-  local = custom-centos-6-x86-64/CentOS/6/custom/x86_64/
+```text
+<Repository custom-el9-x86-64>
+  local = custom-el9/x86_64/
   type  = Yum
-</Repository
+</Repository>
 ```
 
-Initialize the repository:
-
-```
-repositorio --init --repo=custom-centos-6-x86-64
-```
-
-Now you can add and remove files from this directory.
-
-```
-repositorio --add-file=my-package-1.0.rpm --repo=custom-centos-6-x86-64
-repositorio --remove-file=my-package-0.9.rpm --repo=custom-centos-6-x86-64
+```sh
+repositorio --init --repo=custom-el9-x86-64
+repositorio --add-file=my-package-1.0-1.x86_64.rpm --repo=custom-el9-x86-64
+repositorio --remove-file=my-package-0.9-1.x86_64.rpm --repo=custom-el9-x86-64
 ```
 
+On openSUSE/SLES clients, register custom `Yum` repositories with:
 
-### Tagging
-
-Every repository is per default stored in the *head* tag. If you want to create stable tags for your production servers,
-you can do this with the *--tag* option.
-
-A tag is just a hardlinked copy of the *head* tag.
-
-```
-repositorio --tag=production --repo=rex-centos-6-x86-64
+```sh
+zypper ar -t YUM http://repo.example.net/head/custom-el9/x86_64/ custom-el9
 ```
 
-### Errata and CVE checks
+### Tagging and Snapshots
 
-Configure OSV for each repository using its exact OSV ecosystem and release.
-The following example uses Debian 13. Other ecosystem identifiers include
-`Ubuntu:24.04:LTS` and `Rocky Linux:9`. Check the
-[OSV ecosystem definitions](https://ossf.github.io/osv-schema/#affectedpackage-field)
-for product streams such as RHEL and Ubuntu Pro.
+Create a snapshot from `head` or clone an existing tag:
 
+```sh
+repositorio --tag=production --repo=debian-trixie
+repositorio --clonetag=production --tag=production-2026-12 --repo=debian-trixie
 ```
+
+### Errata and CVE Checks
+
+Configure OSV on a repository using its exact OSV ecosystem and release identifier (see the [OSV ecosystem definitions](https://ossf.github.io/osv-schema/#affectedpackage-field)):
+
+```text
 <Repository debian-trixie>
   url              = https://deb.debian.org/debian/
   local            = debian
@@ -355,90 +299,83 @@ for product streams such as RHEL and Ubuntu Pro.
 </Repository>
 ```
 
+Import the OSV dump and query a package:
+
 ```sh
 repositorio --repo=debian-trixie --update-errata
 repositorio --repo=debian-trixie --errata --package=openssl --arch=amd64 --version=3.5.0-1
+repositorio --repo=debian-trixie --errata --package=openssl --arch=amd64 --version=3.5.0-1 --tag=production --errata-json
 ```
 
-The update command downloads the [OSV ZIP for the configured ecosystem](https://google.github.io/osv.dev/data/#data-dumps).
-Set `errata_archive` to a local OSV ZIP to import offline. A successful import
-replaces that repository's local index. A failed import keeps the previous
-index. Checks use the latest imported OSV data and read the package index from
-the requested tag. Use `--tag=TAG` to select a snapshot, with `head` as the default.
-APT checks can resolve the source package and version from its binary package
-record in the index. Use the snapshot containing the package being checked
-when its binary name or version differs from the source.
-
-For YUM and OpenSuSE, `repositorio` also reads the selected tag's RPM
-`updateinfo` metadata when present. Run `--mirror` to refresh it. Set
-`errata = updateinfo` for RPM-only advisory lookups. RPM advisories provide
-published updates. An exact security fix from the mirrored repository can
-close an open OSV range for that build when the advisory and OSV entry share
-an ID. Previously imported `errata.json` files remain readable. Replace the old
-CentOS or EPEL `errata` value to enable OSV or `updateinfo` for future refreshes.
-
-Use `--errata-json` for JSON output. HTTP returns the existing version-keyed
-update list by default. Request `format=details` for the same report as the JSON
-CLI output.
+Notes:
+- `--update-errata` downloads the ecosystem archive from [OSV data dumps](https://google.github.io/osv.dev/data/#data-dumps). Set `errata_archive` to a local ZIP path for offline imports.
+- For `Yum` and `OpenSuSE`, Repositorio also reads RPM `updateinfo` metadata from the selected tag (set `errata = updateinfo` for RPM-only advisory lookups). An exact RPM security fix closes an open OSV range for that build when both share an advisory ID.
+- HTTP query example:
 
 ```sh
-curl -G 'http://localhost:3000/head/debian-trixie/errata' \
-  --data-urlencode 'package=openssl' --data-urlencode 'arch=amd64' \
-  --data-urlencode 'version=3.5.0-1' --data-urlencode 'format=details'
+curl -G 'http://127.0.0.1:3000/head/debian-trixie/errata' \
+  --data-urlencode 'package=openssl' \
+  --data-urlencode 'arch=amd64' \
+  --data-urlencode 'version=3.5.0-1' \
+  --data-urlencode 'format=details'
 ```
 
-The package status is `affected`, `no_known_issues`, or `unknown`.
-`no_known_issues` means the queried package version was indexed and the
-imported data had no applicable finding. The report includes the OSV import
-timestamp. Each finding distinguishes a fix listed in the tag's package
-index, a published fix missing from the tag, unavailable package metadata, and
-an advisory without a published fix in the available sources. For fixes listed
-in the tag, `fix_mirrored` also indicates whether the package file is present
-locally, including on metadata-only mirrors.
+### SBOM Imports and Trivy Scanning
 
-### Serving a directory
+Generate CycloneDX SBOMs with Trivy from a project checkout, container image, or host filesystem and upload them in **Infrastructure -> SBOM Import** or via the upload scripts:
 
-To serve a directory we advice you to use Apache or nginx. You can just point the document root to *RepositoryRoot* in your repositorio.conf file.
-
-If you don't want to install a webserver, you can also use the build-in webserver to server repositories.
-
-```
-repositorio --repo=repo-name --server prefork
+```sh
+trivy fs --format cyclonedx --output project.cdx.json .
+trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4
+trivy rootfs --format cyclonedx --output system.cdx.json /
 ```
 
-### Docker and OCI registry
-
-Add a repository of type `Docker` to `repositorio.conf`.
-
+```sh
+REPOSITORIO_API_URL=http://127.0.0.1:3002 REPOSITORIO_API_TOKEN="$TOKEN" \
+  scripts/upload-project-sbom.sh ./my-project
+REPOSITORIO_API_URL=http://127.0.0.1:3002 REPOSITORIO_API_TOKEN="$TOKEN" \
+  scripts/upload-docker-container-sboms.sh
 ```
+
+The backend runs `trivy sbom` asynchronously after each import. Ensure `trivy` is in the backend process's `PATH` or set `REPOSITORIO_TRIVY` to an absolute executable path, and ensure the backend has a writable Trivy cache and access to the configured vulnerability database.
+
+### Serving Repositories
+
+For production HTTP delivery, point Apache or nginx at `RepositoryRoot`. For built-in serving, run:
+
+```sh
+repositorio --repo=debian-trixie --server prefork
+```
+
+### Docker and OCI Registry
+
+Add a `Docker` repository to `repositorio.conf` (or manage it via the database):
+
+```text
 <Repository docker>
   local = docker-images
-  type = Docker
+  type  = Docker
 </Repository>
 ```
 
-Initialize the repository and start a local registry.
+Initialize and start the registry:
 
 ```sh
 repositorio --repo=docker --init
 repositorio --repo=docker --server daemon -- --listen http://127.0.0.1:5000
 ```
 
-Tag an image already available locally and push it.
+Push and pull images:
 
 ```sh
-docker tag my-image:latest localhost:5000/example/my-image:latest
-docker push localhost:5000/example/my-image:latest
-docker pull localhost:5000/example/my-image:latest
+docker tag my-image:latest 127.0.0.1:5000/example/my-image:latest
+docker push 127.0.0.1:5000/example/my-image:latest
+docker pull 127.0.0.1:5000/example/my-image:latest
 ```
 
-For a private registry, set both `auth_user` and `auth_password_file` in
-the repository configuration. The password file contains one line and should
-be readable only by the registry service account. Without these settings the
-registry permits anonymous access. For remote access, serve the registry over
-HTTPS, for example through a TLS reverse proxy. Use `docker login HOST:PORT`
-to authenticate against a private registry.
+To require authentication, configure both `auth_user` and `auth_password_file` (one-line password file readable only by the service account) and serve over HTTPS via a TLS reverse proxy.
 
-The registry stores content in the `oci/` subdirectory of its repository path.
-To migrate images from a v1 registry, repush images from a Docker or OCI client
-that already has them locally.
+## Help and License
+
+- **Issues & Bug Reports**: [GitHub Issues](https://github.com/RexOps/repositorio/issues)
+- **License**: Apache License 2.0
