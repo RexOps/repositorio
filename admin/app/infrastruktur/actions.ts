@@ -24,7 +24,7 @@ async function mutate(path: AdminEndpoint, init: RequestInit, notice: string, qu
   }
 }
 
-function json(method: string, body: Record<string, FormDataEntryValue | null>) {
+function json(method: string, body: Record<string, FormDataEntryValue | number | null>) {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
@@ -40,9 +40,20 @@ export async function saveNode(_: ActionState, fields: FormData): Promise<Action
 }
 
 export async function saveLink(_: ActionState, fields: FormData): Promise<ActionState> {
-  const { state } = await mutate("/infrastructure/links", json("POST", {
+  const id = fields.get("id");
+  if (id && (typeof id !== "string" || !idPattern.test(id))) return { error: "Ungültige Verbindung." };
+  const { state } = await mutate(id ? `/infrastructure/links/${id}` : "/infrastructure/links", json(id ? "PUT" : "POST", {
     sourceId: fields.get("sourceId"), targetId: fields.get("targetId"), relationship: fields.get("relationship"), impact: fields.get("impact"),
+    createOnly: id ? null : "1",
   }), "Verbindung gespeichert.");
+  return state;
+}
+
+export async function savePosition(id: string, parentId: string | null, x: number, y: number): Promise<ActionState> {
+  if (!idPattern.test(id) || (parentId !== null && !idPattern.test(parentId)) || ![x, y].every(Number.isSafeInteger)) {
+    return { error: "Ungültige Kartenposition." };
+  }
+  const { state } = await mutate(`/infrastructure/nodes/${id}/position`, json("PUT", { parentId, x, y }), "Position gespeichert.");
   return state;
 }
 

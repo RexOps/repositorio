@@ -38,13 +38,13 @@ export function NodeForm({ kind, nodes, node, defaultParent }: {
   </section>;
 }
 
-export function LinkForm({ nodes, sourceId, link, onClose }: {
-  nodes: InfraNode[]; sourceId?: string; link?: InfraLink; onClose: () => void;
+export function LinkForm({ nodes, sourceId, targetId, link, onClose }: {
+  nodes: InfraNode[]; sourceId?: string; targetId?: string; link?: InfraLink; onClose: () => void;
 }) {
   const options = nodes.filter(isRuntimeNode);
   const byId = new Map(nodes.map(node => [node.id, node]));
-  const [source, setSource] = useState(link?.sourceId ?? sourceId ?? "");
-  const [target, setTarget] = useState(link?.targetId ?? "");
+  const [source, setSource] = useState(sourceId ?? link?.sourceId ?? "");
+  const [target, setTarget] = useState(targetId ?? link?.targetId ?? "");
   const [relationship, setRelationship] = useState<Relationship>(link?.relationship ?? "forwards_to");
   const [impact, setImpact] = useState<Impact>(link?.impact ?? "unknown");
   const sourceNode = byId.get(source);
@@ -54,24 +54,26 @@ export function LinkForm({ nodes, sourceId, link, onClose }: {
       <h3 className="font-semibold">{link ? "Verbindung bearbeiten" : "Verbindung hinzufügen"}</h3>
       <button type="button" className="text-muted hover:text-ink" onClick={onClose} aria-label="Formular schließen"><X size={19} /></button>
     </div>
-    <ActionForm action={saveLink} className="grid gap-3">
+    <ActionForm action={async (state, fields) => {
+      const result = await saveLink(state, fields);
+      if (!result.error) onClose();
+      return result;
+    }} className="grid gap-3">
       {pending => <>
-        <Labeled name="Quelle"><select className={field} name="sourceId" value={source} disabled={Boolean(link)}
+        {link && <input type="hidden" name="id" value={link.id} />}
+        <Labeled name="Quelle"><select className={field} name="sourceId" value={source}
           onChange={event => setSource(event.target.value)} required>
           <option value="">System oder Dienst wählen</option>
           {options.map(node => <option key={node.id} value={node.id} disabled={node.id === target}>{nodePath(node, byId)}</option>)}
         </select></Labeled>
-        {link && <input type="hidden" name="sourceId" value={source} />}
-        <Labeled name="Beziehung"><select className={field} name="relationship" value={relationship} disabled={Boolean(link)} onChange={event => setRelationship(event.target.value as Relationship)}>
+        <Labeled name="Beziehung"><select className={field} name="relationship" value={relationship} onChange={event => setRelationship(event.target.value as Relationship)}>
           {Object.entries(relationshipLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></Labeled>
-        {link && <input type="hidden" name="relationship" value={relationship} />}
-        <Labeled name="Ziel"><select className={field} name="targetId" value={target} disabled={Boolean(link)}
+        <Labeled name="Ziel"><select className={field} name="targetId" value={target}
           onChange={event => setTarget(event.target.value)} required>
           <option value="">System oder Dienst wählen</option>
           {options.map(node => <option key={node.id} value={node.id} disabled={node.id === source}>{nodePath(node, byId)}</option>)}
         </select></Labeled>
-        {link && <input type="hidden" name="targetId" value={target} />}
         {sourceNode && targetNode && <div className="flex flex-wrap items-center gap-2 rounded-md bg-mint p-3 text-sm">
           <span className="font-mono">{sourceNode.name}</span><ArrowRight size={16} aria-hidden="true" />
           <span className="font-mono">{targetNode.name}</span>
@@ -90,8 +92,12 @@ export function LinkForm({ nodes, sourceId, link, onClose }: {
   </section>;
 }
 
-export function RemoveLink({ id }: { id: string }) {
-  return <ActionForm action={deleteLink}>
+export function RemoveLink({ id, onRemoved }: { id: string; onRemoved: () => void }) {
+  return <ActionForm action={async (state, fields) => {
+    const result = await deleteLink(state, fields);
+    if (!result.error) onRemoved();
+    return result;
+  }}>
     {pending => <>
       <input type="hidden" name="id" value={id} />
       <button className="text-sm text-red-800 hover:underline" disabled={pending}>Entfernen</button>

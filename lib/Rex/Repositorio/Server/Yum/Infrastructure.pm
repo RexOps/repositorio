@@ -55,10 +55,33 @@ sub save_node {
   });
 }
 
+sub save_position {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my $store = shift->infrastructure;
+    my $id = $self->stash('id');
+    my $data = $self->req->json;
+    return $self->_error(400, 'Ungültige Kartenposition.')
+      unless _id($id) && ref($data) eq 'HASH' && exists($data->{parentId})
+      && (!defined($data->{parentId}) || _id($data->{parentId}))
+      && _coordinate($data->{x}) && _coordinate($data->{y});
+    return $self->_error(409, 'Der Eintrag liegt inzwischen auf einer anderen Ebene.')
+      unless $store->save_position($id, @{$data}{qw(parentId x y)});
+    return $self->rendered(204);
+  });
+}
+
+sub _coordinate {
+  my ($value) = @_;
+  return defined($value) && !ref($value) && $value =~ /\A-?[0-9]{1,7}\z/ && abs($value) <= 1_000_000;
+}
+
 sub save_link {
   my ($self) = @_;
   return $self->_with_session(sub {
     my $store = shift->infrastructure;
+    my $id = $self->stash('id');
+    return $self->_error(400, 'Ungültige Verbindung.') if defined($id) && !_id($id);
     my $data = $self->req->json;
     return $self->_error(400, 'Ungültige Eingabedaten.') unless ref($data) eq 'HASH';
     my ($source, $target, $relationship, $impact) = @{$data}{qw(sourceId targetId relationship impact)};
@@ -71,7 +94,15 @@ sub save_link {
       return $self->_error(400, 'Verbindungen benötigen Systeme oder Dienste als Endpunkte.')
         unless $node && $node->{kind} =~ /\A(?:system|service)\z/;
     }
-    return $self->render(json => $store->save_link($source, $target, $relationship, $impact));
+    my $link;
+    if (defined $id) {
+      $link = $store->update_link($id, $source, $target, $relationship, $impact);
+      return $self->_error(404, 'Verbindung nicht gefunden.') unless defined $link;
+    } else {
+      $link = $store->save_link($source, $target, $relationship, $impact, ($data->{createOnly} // '') eq '1');
+    }
+    return $self->_error(409, 'Diese Verbindung existiert bereits.') unless $link;
+    return $self->render(json => $link);
   });
 }
 

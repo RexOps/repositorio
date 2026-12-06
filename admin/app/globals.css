@@ -23,34 +23,135 @@
   }
 }
 
-.infra-topology {
-  background-image: radial-gradient(var(--color-line) 0.8px, transparent 0.8px);
-  background-size: 15px 15px;
+.infra-map {
+  height: clamp(410px, calc(100dvh - 423px), 850px);
+  background: #fcfdfb;
 }
 
-.infra-branches {
+.infra-hierarchy[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.infra-hierarchy summary::-webkit-details-marker {
+  display: none;
+}
+
+.infra-map-card {
   position: relative;
+  min-height: 92px;
+  padding: 12px;
+  border: 1px solid #b9c9b8;
+  border-radius: 9px;
+  background: white;
+  box-shadow: 0 2px 6px #19311c13;
 }
 
-.infra-branches::before {
+.infra-map-external {
+  background: #f0f6ee;
+  border-style: dashed;
+}
+
+.infra-map .react-flow__node.selected .infra-map-card {
+  border-color: var(--color-brand);
+  outline: 2px solid var(--color-brand);
+  background-color: #edf7e9;
+}
+
+.infra-map .react-flow__handle.infra-map-port {
+  width: 11px;
+  height: 11px;
+  border: 2px solid white;
+  background: var(--color-brand);
+}
+
+.infra-map .react-flow__handle:not(.connectable) {
+  opacity: 0;
+}
+
+.infra-map .react-flow__edge {
+  cursor: pointer;
+}
+
+.infra-map .react-flow__edge:not(.selected) .react-flow__edgeupdater {
+  pointer-events: none;
+}
+
+.infra-map .react-flow__edge.selected .react-flow__edgeupdater {
+  fill: white;
+  stroke: var(--color-brand);
+  stroke-width: 2px;
+  cursor: crosshair;
+}
+
+.infra-map-boundary {
   position: absolute;
-  top: 0;
-  right: 12%;
-  left: 12%;
-  height: 1px;
-  background: var(--color-line);
+  pointer-events: none;
+  z-index: -1;
+  border: 1px dashed #9cac9a;
+  border-radius: 14px;
+  background: #e6f4e34d;
+}
+
+.infra-map-boundary span {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #edf5e9;
+  color: var(--color-brand-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.infra-impact-map {
+  height: clamp(425px, calc(100dvh - 538px), 780px);
+  background: white;
+}
+
+.infra-impact-map .react-flow__node-impactCard {
+  cursor: pointer;
+}
+
+.infra-impact-owner {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 8px 12px;
+  border: 1px solid #becbbd;
+  border-radius: 9px;
+  background: #f3f8f1;
+}
+
+.infra-impact-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  border-width: 1px;
+  border-radius: 7px;
+}
+
+.infra-impact-key {
+  position: relative;
+  width: 23px;
+  border-top: 2px solid #415b45;
+  color: #415b45;
+}
+
+.infra-impact-key::after {
+  position: absolute;
+  top: -4px;
+  right: -1px;
+  border-block: 3px solid transparent;
+  border-left: 5px solid currentColor;
   content: "";
 }
 
-.infra-branch::before {
-  display: block;
-  width: 1px;
-  height: 14px;
-  margin-inline: auto;
-  background: var(--color-line);
-  content: "";
-}
-
-.infra-impact-row {
-  border-bottom: 1px solid var(--color-line);
+.infra-impact-key-possible {
+  border-top-style: dashed;
+  border-top-color: #926715;
+  color: #926715;
 }

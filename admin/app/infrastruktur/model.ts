@@ -15,7 +15,10 @@ export const scanLabels: Record<ScanState, string> = {
   scanning: "Scan läuft", scanned: "Gescannt", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
 };
 
-export type InfraNode = { id: string; kind: NodeKind; parentId: string | null; name: string; environment: string | null };
+export type InfraNode = {
+  id: string; kind: NodeKind; parentId: string | null; name: string; environment: string | null;
+  positionX?: number | null; positionY?: number | null;
+};
 export type InfraLink = { id: string; sourceId: string; targetId: string; relationship: Relationship; impact: Impact };
 export type Cve = { id: string; severity: Severity };
 export type ImportSummary = {

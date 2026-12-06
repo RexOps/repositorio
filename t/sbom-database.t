@@ -81,7 +81,25 @@ $t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'edge-prod-01', pare
 $t->post_ok("$path/links" => $auth => json => {sourceId => $edge, targetId => $checkout, relationship => 'forwards_to', impact => 'required'})
   ->status_is(200)->json_is('/targetId', $checkout);
 my $connection = $t->tx->res->json->{id};
-$t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'shop-prod-01', parentId => $finance})->status_is(200)->json_is('/parentId', $finance);
+my $position = {parentId => $commerce, x => -24, y => 320};
+$t->put_ok("$path/nodes/$shop/position" => json => $position)->status_is(401);
+$t->put_ok("$path/nodes/$shop/position" => $auth => json => {%$position, x => '12.3'})->status_is(400);
+$t->put_ok("$path/nodes/$shop/position" => $auth => json => $position)->status_is(204);
+is $db->infrastructure->node($shop)->{positionX}, -24, 'map position is stored';
+$t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'shop-prod-02', parentId => $commerce})
+  ->status_is(200)->json_is('/positionY', 320);
+$t->put_ok("$path/nodes/$shop" => $auth => json => {name => 'shop-prod-01', parentId => $finance})
+  ->status_is(200)->json_is('/parentId', $finance)->json_is('/positionX', undef);
+$t->put_ok("$path/nodes/$shop/position" => $auth => json => $position)->status_is(409);
+
+my $other_link = {sourceId => $edge, targetId => $shop, relationship => 'calls', impact => 'unknown', createOnly => '1'};
+$t->post_ok("$path/links" => $auth => json => $other_link)->status_is(200);
+my $other_id = $t->tx->res->json->{id};
+$t->post_ok("$path/links" => $auth => json => {%$other_link, impact => 'required'})->status_is(409);
+$t->put_ok("$path/links/$connection" => $auth => json => $other_link)->status_is(409);
+$t->delete_ok("$path/links/$other_id" => $auth)->status_is(204);
+$t->put_ok("$path/links/$connection" => $auth => json => {%$other_link, impact => 'redundant'})
+  ->status_is(200)->json_is('/id', $connection)->json_is('/targetId', $shop)->json_is('/relationship', 'calls')->json_is('/impact', 'redundant');
 
 my $bom = encode_json({
   bomFormat => 'CycloneDX', specVersion => '1.6',

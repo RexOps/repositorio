@@ -198,10 +198,11 @@ export function InfrastructureView({ data, selection, details, detailsError, edi
     return () => window.clearInterval(interval);
   }, [router, editable, scanning]);
   const packages = selection.tab === "tree" && selection.view === "packages" && active && active.kind !== "group";
+  const impact = selection.tab === "tree" && selection.view === "impact";
   const activeSummary = active ? scanSummary([active, ...tree.descend(active.id)], scans) : undefined;
   return <div className="grid gap-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-3xl font-semibold tracking-tight">{packages ? active.name : selection.tab === "import" ? "SBOM-Import" : selection.tab === "tree" ? "Service Tree" : "Infrastruktur"}</h1>
+      <div><h1 className="text-3xl font-semibold tracking-tight">{packages ? active.name : impact ? "Ausfallanalyse" : selection.tab === "import" ? "SBOM-Import" : selection.tab === "tree" ? "Service Tree" : "Infrastruktur"}</h1>
         {packages && activeSummary && <div className="mt-2"><CveBadges cves={activeSummary.cves} scanned={activeSummary.scanned} /></div>}
       </div>
       {selection.tab === "overview" && <div className="flex flex-wrap gap-2">

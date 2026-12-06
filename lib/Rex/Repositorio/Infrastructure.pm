@@ -15,7 +15,7 @@ my $fields = qq{id::text, node_id::text AS "nodeId", filename, format, digest, a
   package_count AS "packageCount", file_count AS "fileCount", $state AS state, message,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
   to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "finishedAt"};
-my $node_fields = 'id::text, kind, parent_id::text AS "parentId", name, environment';
+my $node_fields = 'id::text, kind, parent_id::text AS "parentId", name, environment, position_x AS "positionX", position_y AS "positionY"';
 my $link_fields = 'id::text, source_id::text AS "sourceId", target_id::text AS "targetId", relationship, impact';
 
 sub new { return bless {dbh => $_[1]}, $_[0] }
@@ -87,6 +87,11 @@ sub initialize {
       END IF;
     END
     $migration$
+  });
+  $dbh->do(q{
+    ALTER TABLE repositorio_infrastructure_nodes
+      ADD COLUMN IF NOT EXISTS position_x integer,
+      ADD COLUMN IF NOT EXISTS position_y integer
   });
   $dbh->do(q{
     CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_name
@@ -165,9 +170,11 @@ sub save_node {
   }, undef, $kind, $parent, $name, $environment) unless defined $id;
   my $ok = eval {
     $row = $dbh->selectrow_hashref(qq{
-      UPDATE repositorio_infrastructure_nodes SET parent_id = ?, name = ?, environment = ?
+      UPDATE repositorio_infrastructure_nodes SET parent_id = ?, name = ?, environment = ?,
+        position_x = CASE WHEN parent_id IS NOT DISTINCT FROM CAST(? AS bigint) THEN position_x END,
+        position_y = CASE WHEN parent_id IS NOT DISTINCT FROM CAST(? AS bigint) THEN position_y END
       WHERE id = ? RETURNING $node_fields
-    }, undef, $parent, $name, $environment, $id);
+    }, undef, $parent, $name, $environment, $parent, $parent, $id);
     1;
   };
   return $row if $ok;
@@ -175,13 +182,37 @@ sub save_node {
   die $@;
 }
 
+sub save_position {
+  my ($self, $id, $parent, $x, $y) = @_;
+  return $self->{dbh}->do(q{
+    UPDATE repositorio_infrastructure_nodes SET position_x = ?, position_y = ?
+    WHERE id = ? AND parent_id IS NOT DISTINCT FROM CAST(? AS bigint)
+  }, undef, $x, $y, $id, $parent) > 0;
+}
+
 sub save_link {
-  my ($self, $source, $target, $relationship, $impact) = @_;
+  my ($self, $source, $target, $relationship, $impact, $create_only) = @_;
+  my $conflict = $create_only ? 'DO NOTHING' : 'DO UPDATE SET impact = EXCLUDED.impact';
   return $self->{dbh}->selectrow_hashref(qq{
     INSERT INTO repositorio_infrastructure_links (source_id, target_id, relationship, impact) VALUES (?, ?, ?, ?)
-    ON CONFLICT (source_id, target_id, relationship) DO UPDATE SET impact = EXCLUDED.impact
+    ON CONFLICT (source_id, target_id, relationship) $conflict
     RETURNING $link_fields
   }, undef, $source, $target, $relationship, $impact);
+}
+
+sub update_link {
+  my ($self, $id, $source, $target, $relationship, $impact) = @_;
+  my $dbh = $self->{dbh};
+  my $row = eval {
+    $dbh->selectrow_hashref(qq{
+      UPDATE repositorio_infrastructure_links
+      SET source_id = ?, target_id = ?, relationship = ?, impact = ?
+      WHERE id = ? RETURNING $link_fields
+    }, undef, $source, $target, $relationship, $impact, $id);
+  };
+  return $row unless $@;
+  return 0 if ($dbh->state // '') eq '23505';
+  die $@;
 }
 
 sub delete_link {
