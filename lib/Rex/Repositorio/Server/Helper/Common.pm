@@ -12,16 +12,35 @@ use warnings;
 # VERSION
 
 use Mojo::Base 'Mojolicious::Plugin';
+use Mojo::Parameters;
+use Mojo::URL;
 use Params::Validate qw(:all);
 use File::Spec;
 use JSON::XS;
+
+sub redact_url {
+  my ($raw) = @_;
+  return '' unless defined $raw && length $raw;
+  my $url = ref($raw) && eval { $raw->isa('Mojo::URL') } ? $raw->clone : Mojo::URL->new($raw);
+  $url->userinfo(undef);
+  $url->query(Mojo::Parameters->new);
+  $url->fragment(undef);
+  return $url->to_string;
+}
 
 sub register {
   my ( $self, $app ) = @_;
 
   $app->helper(
+    redact_url => sub {
+      my ( $c, $raw ) = @_;
+      return redact_url($raw);
+    },
+  );
+
+  $app->helper(
     config => sub {
-      my $config = decode_json( $ENV{REPO_CONFIG} );
+      my $config = decode_json( $ENV{REPO_CONFIG} // '{}' );
       return $config;
     },
   );

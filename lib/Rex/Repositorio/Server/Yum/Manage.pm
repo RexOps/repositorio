@@ -7,6 +7,7 @@ use JSON::XS ();
 use Mojo::JSON qw(decode_json true false);
 use Mojo::URL;
 use Rex::Repositorio::Errata;
+use Rex::Repositorio::Errata::Catalog;
 use Rex::Repositorio::Errata::OSV;
 use Rex::Repositorio::Server::Docker::Store;
 use Rex::Repositorio::Server::Yum::Admin::Work;
@@ -15,7 +16,7 @@ use Rex::Repositorio::Server::Yum::Admin::Work;
 
 sub add_mirror {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $type, $upstream) = @{$data}{qw(name type url)};
@@ -66,7 +67,7 @@ sub add_mirror {
 
 sub update_mirror_download {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my $settings = $self->_mirror_download_settings($data);
@@ -101,12 +102,12 @@ sub _mirror_download_settings {
 
 sub operations {
   my ($self) = @_;
-  return $self->_with_session(sub { $self->render(json => shift->operations) });
+  return $self->_with_auth(sub { $self->render(json => shift->operations) });
 }
 
 sub operation_details {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $id = $self->param('id');
     return $self->_error(400, 'Ungültige Auftragsnummer.') unless _valid_operation_id($id);
@@ -119,7 +120,7 @@ sub operation_details {
 
 sub start_operation {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $kind, $tag, $source) = @{$data}{qw(repository kind tag source)};
@@ -169,7 +170,7 @@ sub start_operation {
 
 sub control_operation {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my ($id, $command) = @{$self->_json_body}{qw(id command)};
     return $self->_error(400, 'Ungültige Auftragsaktion.')
@@ -204,10 +205,13 @@ sub _valid_operation_id {
 sub _launch_operation {
   my ($self, $id, $app, $work) = @_;
   my $log = $self->app->log;
+  my $config = $self->config;
   Mojo::IOLoop::Subprocess->new->run(sub {
-    my $worker_db = Rex::Repositorio::Database->connect_from_env;
+    my $worker_db = Rex::Repositorio::Database->connect($config);
     $worker_db->run_operation($id, $work->{repository}, sub {
       my ($check_cancel) = @_;
+      return Rex::Repositorio::Errata::Catalog::update($app, $worker_db, $work->{ecosystem})
+        if $work->{kind} eq 'osv_catalog';
       my $result = Rex::Repositorio::Server::Yum::Admin::Work->execute($app, $work, $check_cancel, sub {
         $worker_db->save_operation_progress($id, @_);
       });
@@ -220,7 +224,7 @@ sub _launch_operation {
     if ($error) {
       $error =~ s{(https?://)[^\s/@]+@}{$1 . '[redacted]@'}ge;
       $log->error("Admin operation $id failed: $error");
-      eval { Rex::Repositorio::Database->connect_from_env->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
+      eval { Rex::Repositorio::Database->connect($config)->fail_operation($id, 'Auftrag konnte nicht abgeschlossen werden.') };
       return;
     }
     _forget_repository($work->{repository}) if ($work->{kind} // '') eq 'delete_mirror';
@@ -238,7 +242,7 @@ sub _forget_repository {
 
 sub registry {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $config = $self->_database_config($db);
     my @registries = sort grep { ($config->{Repository}->{$_}->{type} // '') eq 'Docker' } keys %{ $config->{Repository} };
@@ -278,7 +282,7 @@ sub registry {
 
 sub delete_registry_tag {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($registry, $image, $tag, $digest) = @{$data}{qw(registry image tag digest)};
@@ -298,7 +302,7 @@ sub delete_registry_tag {
 
 sub security {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $config = $self->_database_config($db);
     my $app = Rex::Repositorio::Server::Yum::Admin::Work->app($config);
@@ -329,9 +333,59 @@ sub security {
   });
 }
 
+sub security_catalog {
+  use utf8;
+  my ($self) = @_;
+  return $self->_with_auth(sub {
+    my ($db) = @_;
+    my $ecosystem = $self->param('ecosystem') // '';
+    my $package = $self->param('package') // '';
+    my $release = $self->param('release') // '';
+    my $page = $self->param('page') // 1;
+    return $self->_error(400, 'Ungültiges Ökosystem, Paket, Release oder Seite.')
+      if (length($ecosystem) && !Rex::Repositorio::Errata::Catalog::supported($ecosystem))
+      || (length($package) && !length($ecosystem)) || length($package) > 512 || length($release) > 128
+      || "$package$release" =~ /[\x00-\x1f\x7f]/ || $page !~ /\A[1-9][0-9]{0,3}\z/;
+    $package =~ s/\A +| +\z//g;
+    my $catalogs = $db->osv_catalogs;
+    my ($catalog) = grep { $_->{ecosystem} eq $ecosystem } @$catalogs;
+    my %result = (
+      catalogs => $catalogs, ecosystems => Rex::Repositorio::Errata::Catalog::ecosystems(),
+      jobs => [map { +{%$_, ecosystem => substr($_->{repository}, length('.osv-catalog/'))} } @{ $db->osv_catalog_jobs }],
+    );
+    if (length $package && $catalog) {
+      my $limit = 30;
+      my $entries = $db->osv_catalog_entries($ecosystem, $package, $release, $limit + 1, ($page - 1) * $limit);
+      my $more = @$entries > $limit;
+      pop @$entries if $more;
+      $result{report} = {package => $package, entries => $entries, page => 0 + $page, hasMore => $more ? true : false};
+    }
+    return $self->render(json => \%result);
+  });
+}
+
+sub refresh_security_catalog {
+  use utf8;
+  my ($self) = @_;
+  return $self->_with_auth(sub {
+    my ($db) = @_;
+    my $ecosystem = $self->_json_body->{ecosystem};
+    return $self->_error(400, 'Wähle ein verfügbares OSV-Ökosystem.')
+      unless Rex::Repositorio::Errata::Catalog::supported($ecosystem);
+    my $scope = ".osv-catalog/$ecosystem";
+    my $id = $db->queue_osv_catalog($scope);
+    return $self->_error(409, 'Für dieses Ökosystem läuft bereits ein Download.') unless defined $id;
+    my $config = $self->_database_config($db);
+    $self->_launch_operation($id, Rex::Repositorio::Server::Yum::Admin::Work->app($config), {
+      repository => $scope, kind => 'osv_catalog', ecosystem => $ecosystem,
+    });
+    return $self->render(status => 202, json => {id => $id});
+  });
+}
+
 sub update_security_source {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $mode, $ecosystem) = @{$data}{qw(repository mode ecosystem)};

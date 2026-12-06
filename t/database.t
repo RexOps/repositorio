@@ -3,7 +3,9 @@ use warnings;
 use utf8;
 
 use Digest::SHA 'sha256_hex';
+use Fcntl qw(LOCK_EX O_CREAT O_RDWR);
 use File::Path 'make_path';
+use File::Spec;
 use File::Temp 'tempdir';
 use IO::Compress::Zip 'zip';
 use JSON::XS qw(decode_json encode_json);
@@ -456,5 +458,66 @@ $app->get_ok($inventory_path => {Authorization => "Bearer $expired"})->status_is
 ok(!defined $db->login('maintainer', 'wrong-password'), 'invalid password is rejected')
   for 1 .. 5;
 ok(!defined $db->login('maintainer', $password), 'repeated failures temporarily lock sign-in');
+
+subtest 'I2: logout normalizes uppercase hex session tokens' => sub {
+  $setup->do("UPDATE $schema.repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = 'maintainer'");
+  $app->post_ok($session_path => json => {username => 'maintainer', password => $password})->status_is(201);
+  my $lower = $app->tx->res->json->{token};
+  my $upper = uc $lower;
+
+  $app->get_ok($inventory_path => {Authorization => "Bearer $upper"})->status_is(200);
+  $app->delete_ok($session_path => {Authorization => "Bearer $upper"})->status_is(204);
+  $app->get_ok($inventory_path => {Authorization => "Bearer $upper"})->status_is(401);
+  $app->get_ok($inventory_path => {Authorization => "Bearer $lower"})->status_is(401);
+};
+
+subtest 'I3: login admission rate-limiting and concurrency guard throttle before Argon2id hashing' => sub {
+  $setup->do("UPDATE $schema.repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = 'maintainer'");
+  require Crypt::Argon2;
+  my $orig_verify = \&Crypt::Argon2::argon2id_verify;
+  my $verify_calls = 0;
+  no warnings 'redefine';
+  local *Crypt::Argon2::argon2id_verify = sub {
+    $verify_calls++;
+    return $orig_verify->(@_);
+  };
+
+  my $lock_dir = tempdir(CLEANUP => 1);
+  local $ENV{REPOSITORIO_LOGIN_LOCK_DIR} = $lock_dir;
+  local $ENV{REPOSITORIO_LOGIN_RATE_LIMIT} = 2;
+  local $ENV{REPOSITORIO_LOGIN_RATE_WINDOW} = 60;
+  local $ENV{REPOSITORIO_MAX_CONCURRENT_LOGINS} = 1;
+
+  my $rate_app = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+  $rate_app->post_ok($session_path => json => {username => 'maintainer', password => 'wrong-1'})->status_is(401);
+  $rate_app->post_ok($session_path => json => {username => 'maintainer', password => 'wrong-2'})->status_is(401);
+  is($verify_calls, 2, 'two allowed attempts for existing account hashed once each');
+
+  $rate_app->post_ok($session_path => json => {username => 'maintainer', password => $password})
+    ->status_is(429)->header_like('Retry-After', qr/\A[1-9][0-9]*\z/);
+  is($verify_calls, 2, 'excess attempt for existing account throttled before Argon2id');
+
+  my $unknown_app = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+  $unknown_app->post_ok($session_path => json => {username => 'unknown-user', password => 'wrong-1'})->status_is(401);
+  $unknown_app->post_ok($session_path => json => {username => 'unknown-user', password => 'wrong-2'})->status_is(401);
+  is($verify_calls, 4, 'two allowed attempts for unknown account ran dummy Argon2id timing guard');
+
+  $unknown_app->post_ok($session_path => json => {username => 'unknown-user', password => 'wrong-3'})->status_is(429);
+  is($verify_calls, 4, 'excess attempt for unknown account throttled before Argon2id');
+
+  # Concurrency limit check: occupy the only login slot and verify 429 before hashing.
+  my $slot_app = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+  my $slot_path = File::Spec->catfile($lock_dir, "repositorio-login-$<-slot-1.lock");
+  sysopen(my $busy_slot, $slot_path, O_CREAT | O_RDWR, 0600) or die $!;
+  flock($busy_slot, LOCK_EX) or die $!;
+
+  $slot_app->post_ok($session_path => json => {username => 'maintainer', password => $password})
+    ->status_is(429)->header_is('Retry-After', '1');
+  is($verify_calls, 4, 'saturated concurrency slots reject login before Argon2id');
+  close $busy_slot;
+
+  # Once slot is free, normal sign-in succeeds and account lockout works when within rate limits.
+  $slot_app->post_ok($session_path => json => {username => 'maintainer', password => $password})->status_is(201);
+};
 
 done_testing;

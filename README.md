@@ -36,11 +36,23 @@ Run the stack from the project directory with devenv 2.
 devenv up
 ```
 
-This starts PostgreSQL, initializes or upgrades the local database, starts the
-Perl backend, and runs Next.js in development mode. Frontend dependencies are
-installed from `admin/package-lock.json` on the first run and when it changes.
-The frontend logs its URL, normally `http://127.0.0.1:3001/admin`. Both HTTP
-services use loopback and devenv picks free ports when their defaults are busy.
+This starts PostgreSQL on `127.0.0.1`, initializes or upgrades the local database,
+starts the Perl backend, and runs Next.js in development mode. Frontend
+dependencies are installed from `admin/package-lock.json` on the first run and
+when it changes. The frontend logs its URL, normally
+`http://127.0.0.1:3001/admin`.
+
+Set `DatabasePort = 55432` in the project-root `repositorio.conf` to change the
+preferred development PostgreSQL port. The default is 5432. If the preferred
+port is busy, devenv selects the next free port and Repositorio uses that same
+port. The backend logs the actual address at startup. Both HTTP services also
+use loopback and automatic port selection.
+
+The local database uses password authentication over TCP. On first startup with
+TCP, the backend provisions a password for the devenv database role and stores
+it under `.devenv/state/repositorio/` with restricted file permissions. If the
+role already has a password set outside devenv, provide it using
+`REPOSITORIO_DB_PASSWORD`.
 
 While the stack is running, create an administrator once in a second terminal.
 
@@ -55,14 +67,28 @@ Use Ctrl-C to stop the stack, or `devenv down` if started with `devenv up -d`.
 #### Start the services manually
 
 Create a PostgreSQL database and give the Repositorio role permission to create
-tables in its schema. Set the database connection in the Perl environment. For
-password authentication, provide `REPOSITORIO_DB_PASSWORD` through the process
-environment.
+tables in its schema. For a database that accepts TCP connections, set these
+options in `repositorio.conf`.
+
+```text
+DatabaseName = repositorio
+DatabaseHost = db.example.net
+DatabasePort = 55432
+DatabaseUser = repositorio
+DatabaseSSLMode = verify-full
+```
+
+`DatabaseName` enables the database. If omitted, the host and port default to
+`127.0.0.1` and 5432 respectively. Provide the password through
+`REPOSITORIO_DB_PASSWORD` or a libpq password file. For TLS with
+`verify-full`, configure the CA trusted by libpq. PostgreSQL's own
+`listen_addresses`, `port` and `pg_hba.conf` control server-side TCP access.
+
+Existing deployments can continue to specify the full connection through
+`REPOSITORIO_DB_DSN` and `REPOSITORIO_DB_USER`. The explicit DSN takes
+precedence over the database settings in `repositorio.conf`.
 
 ```sh
-export REPOSITORIO_DB_DSN='dbi:Pg:dbname=repositorio;host=127.0.0.1;port=5432'
-export REPOSITORIO_DB_USER=repositorio
-
 repositorio --db-init
 repositorio --db-import
 repositorio --admin-create=admin
@@ -70,11 +96,12 @@ repositorio --admin-create=admin
 
 Run the import with the existing `repositorio.conf` in place. It copies whole
 `<Repository ...>` blocks, including Docker and OSV settings, updates matching
-names, and preserves database-only definitions. With the DSN set, PostgreSQL is
+names, and preserves database-only definitions. With a database configured, PostgreSQL is
 the source for repository definitions. Global settings such as
 `RepositoryRoot`, `TagStyle`, and logging still come from the file. The
 built-in server reads repository definitions at startup and must be restarted
-after a new import. Installations without a DSN continue to read the file.
+after a new import. Installations without a database continue to read repository
+definitions from `repositorio.conf`.
 
 The administrator command prompts for a password and asks for confirmation on
 an interactive terminal. For provisioning via a pipe, it reads one line from
@@ -119,9 +146,14 @@ checked existing files. Metadata and optional installer images are counted in
 transferred bytes and stay sequential.
 
 The registry screen uses the existing OCI store. It shows tags and manifests and
-can remove a specific tag while preserving the manifest and other tags. The
-CVE/OSV screen checks a package version against the selected local stand and
-supports configuring and refreshing OSV sources.
+can remove a specific tag while preserving the manifest and other tags.
+
+Under **CVE / OSV → OSV-Katalog**, download and update OSV advisories for
+distributions and package ecosystems such as Debian, Ubuntu, Maven, Go, and
+npm. No mirror is required. Search the downloaded data by package name and,
+where available, distribution release. Results include affected version ranges
+and known fixes from OSV. **Mirror-Paketprüfung** checks a specific package
+version against a local mirror or snapshot.
 
 Start the built-in server and run the frontend in another terminal.
 
@@ -143,6 +175,40 @@ without a backend, run `REPOSITORIO_DEMO=1 npm run dev` with no API URL set.
 To run the PostgreSQL integration tests, set `REPOSITORIO_TEST_DB_DSN`
 and, if needed, `REPOSITORIO_TEST_DB_USER` and `REPOSITORIO_TEST_DB_PASSWORD`.
 The tests create and clean up their own schema.
+
+#### Infrastructure and SBOMs
+
+Run `repositorio --db-init` when upgrading an existing admin database.
+Open **Infrastruktur** in the admin UI. In **Service Tree**, create groups,
+systems, services, and software projects. Services can also be created without a
+system and assigned to a system later. A system can move to another group while keeping its
+services, scans and connections. Configure runtime connections with their direction
+and redundancy. The outage simulation uses these configured paths across groups.
+
+Use **SBOM-Import** to upload a CycloneDX JSON or SPDX 2.x file (JSON or tag-value,
+up to 10 MiB) and assign it to a system, service, or software project. You can
+create the import target from the same screen. The target can use any package
+repository. For example, generate an SBOM from a source checkout, a container
+image, or a host filesystem:
+
+```sh
+trivy fs --format cyclonedx --output project.cdx.json .
+trivy image --format cyclonedx --output checkout-api.cdx.json checkout-api:1.8.4
+trivy rootfs --format cyclonedx --output system.cdx.json /
+```
+
+The backend runs `trivy sbom` asynchronously after each import. Install Trivy in
+the backend process's PATH or set `REPOSITORIO_TRIVY` to an absolute executable
+path. The development environment includes it. The server needs a writable
+Trivy cache and access to the configured vulnerability database repositories
+when the database needs updating. SBOM scans use Trivy's vulnerability database.
+The import remains available if a scan
+fails, and **Erneut versuchen** restarts the scan.
+
+Every scope counts distinct CVE IDs from the latest SBOM per target using the
+highest reported severity for each ID. Scan coverage shows how many targets
+have a completed scan. Package edges and file paths come from the SBOM where
+available. Runtime connections are configured in the Service Tree.
 
 ### Need help?
 

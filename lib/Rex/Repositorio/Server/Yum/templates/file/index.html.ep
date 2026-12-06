@@ -2,8 +2,9 @@
 <pre>
 <a href="../">../</a>
 
+% my $target_path = stash('local_path') // $repo_name;
 % for my $tag (@{ $tags }) {
-<a href="/<%= $tag %>/<%= $repo_name %>"><%= $tag %>/<%= $repo_name %></a>
+<a href="/<%= $tag %>/<%= $target_path %>"><%= $tag %>/<%= $target_path %></a>
 % }
 
 </pre>

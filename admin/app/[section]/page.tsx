@@ -1,33 +1,76 @@
-import { notFound } from "next/navigation";
+import type { Metadata } from "next";
 import Link from "next/link";
+import { notFound, permanentRedirect } from "next/navigation";
+import { getLocale, getTranslations } from "next-intl/server";
+import { isLocale, defaultLocale } from "../../i18n/config";
 import { adminOrigin, sessionToken } from "../admin-api";
 import { AdminFrame } from "../frame";
-import { demoRepositories, getInventory } from "../inventory";
+import { getDemoRepositories, getInventory } from "../inventory";
 import { LoginForm } from "../login-form";
-import { fetchSection, type Activity, type MirrorOperation, type Registry, type Security } from "../management";
+import { fetchSection, type Activity, type MirrorOperation, type Registry, type Security, type SecurityCatalog } from "../management";
 import { MirrorJobView, MirrorsView, RegistryView, SecurityView, StatisticsView, ViewError } from "../management-views";
+import { CatalogView, SecurityTabs } from "../osv-catalog";
 
 export const dynamic = "force-dynamic";
-const emptyActivity: Activity = { recent: [], mirrors: [], daily: [], storage: [] };
-const emptyRegistry: Registry = { registries: [], registry: null, images: [], image: null, tags: [] };
+
+const canonicalSections = ["mirror", "statistics", "registry", "security"] as const;
+type CanonicalSection = (typeof canonicalSections)[number];
+
+const legacySectionRedirects: Record<string, CanonicalSection> = {
+  statistiken: "statistics",
+  sicherheit: "security",
+};
+
+function buildQueryString(params: Record<string, string | string[] | undefined>) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === "string") query.set(key, value);
+    else if (Array.isArray(value)) for (const item of value) query.append(key, item);
+  }
+  return query.toString();
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ section: string }> }): Promise<Metadata> {
+  const { section } = await params;
+  const canonical = legacySectionRedirects[section] ?? section;
+  if (!canonicalSections.includes(canonical as CanonicalSection)) return {};
+  const t = await getTranslations("metadata");
+  return { title: t(`sections.${canonical as CanonicalSection}`) };
+}
 
 export default async function ManagementPage({ params, searchParams }: {
   params: Promise<{ section: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { section } = await params;
-  if (!["mirror", "statistiken", "registry", "sicherheit"].includes(section)) notFound();
+  const resolvedSearchParams = await searchParams;
 
-  const input = Object.fromEntries(Object.entries(await searchParams).filter(
+  if (Object.hasOwn(legacySectionRedirects, section)) {
+    const target = `/${legacySectionRedirects[section]}`;
+    const qs = buildQueryString(resolvedSearchParams);
+    permanentRedirect(qs ? `${target}?${qs}` : target);
+  }
+
+  if (!canonicalSections.includes(section as CanonicalSection)) notFound();
+
+  const input = Object.fromEntries(Object.entries(resolvedSearchParams).filter(
     (entry): entry is [string, string] => typeof entry[1] === "string",
   ));
+  const rawLocale = await getLocale();
+  const locale = isLocale(rawLocale) ? rawLocale : defaultLocale;
   const demo = !process.env.REPOSITORIO_API_URL && process.env.REPOSITORIO_DEMO === "1";
+  const mirrorSecurity = input.view === "mirrors" || Boolean(input.repository);
   if (demo) {
+    const demoRepos = getDemoRepositories(locale);
     return <AdminFrame section={section} demo>
-      {section === "mirror" && <MirrorsView repositories={demoRepositories} activity={emptyActivity} active={input.repository} editable={false} />}
-      {section === "statistiken" && <StatisticsView repositories={demoRepositories} activity={emptyActivity} editable={false} />}
+      {section === "mirror" && <MirrorsView repositories={demoRepos} activity={emptyActivity} active={input.repository} editable={false} />}
+      {section === "statistics" && <StatisticsView repositories={demoRepos} activity={emptyActivity} editable={false} />}
       {section === "registry" && <RegistryView data={emptyRegistry} editable={false} />}
-      {section === "sicherheit" && <SecurityView data={{sources: []}} repositories={demoRepositories} initial={input} activity={emptyActivity} editable={false} />}
+      {section === "security" && <><SecurityTabs mirrors={mirrorSecurity} />
+        {mirrorSecurity
+          ? <SecurityView data={{ sources: [] }} repositories={demoRepos} initial={input} activity={emptyActivity} editable={false} />
+          : <CatalogView data={{ ecosystems: [], catalogs: [], jobs: [] }} input={input} editable={false} />}
+      </>}
     </AdminFrame>;
   }
 
@@ -38,7 +81,8 @@ export default async function ManagementPage({ params, searchParams }: {
   const jobId = section === "mirror" ? input.job : undefined;
   if (jobId !== undefined && !/^[1-9][0-9]{0,18}$/.test(jobId)) notFound();
   // Read job state before its effects. A completed job must already be reflected in the view.
-  const activity = section === "registry" || jobId ? null : await fetchSection<Activity>("/operations", token);
+  const activity = section === "registry" || jobId || (section === "security" && !mirrorSecurity)
+    ? null : await fetchSection<Activity>("/operations", token);
   const inventory = await getInventory(token);
   if (inventory.mode === "unauthorized") return <LoginForm configured expired />;
   if (inventory.mode === "unavailable") {
@@ -46,10 +90,11 @@ export default async function ManagementPage({ params, searchParams }: {
   }
 
   if (jobId) {
+    const tMirrors = await getTranslations("mirrors");
     const job = await fetchSection<MirrorOperation>(`/operations/${jobId}`, token);
     return <AdminFrame section={section} username={inventory.username}>
       {"data" in job ? <MirrorJobView job={job.data} /> : <>
-        <Link href="/mirror" className="mb-4 inline-block text-sm text-brand-strong hover:underline">Zurück zu Mirror &amp; Snapshots</Link>
+        <Link href="/mirror" className="mb-4 inline-block text-sm text-brand-strong hover:underline">{tMirrors("backToMirrors")}</Link>
         <ViewError message={job.error} />
       </>}
     </AdminFrame>;
@@ -64,7 +109,15 @@ export default async function ManagementPage({ params, searchParams }: {
     </AdminFrame>;
   }
 
-  if (section === "sicherheit") {
+  if (section === "security") {
+    if (!mirrorSecurity) {
+      for (const key of ["ecosystem", "package", "release", "page"]) if (input[key]) query.set(key, input[key]);
+      const catalog = await fetchSection<SecurityCatalog>("/security/catalog", token, query);
+      return <AdminFrame section={section} username={inventory.username}>
+        <SecurityTabs mirrors={false} />
+        {"data" in catalog ? <CatalogView data={catalog.data} input={input} editable /> : <ViewError message={catalog.error} />}
+      </AdminFrame>;
+    }
     const sourceRequest = fetchSection<Security>("/security", token);
     if (input.repository) {
       for (const key of ["repository", "package", "version", "arch", "tag"]) if (input[key]) query.set(key, input[key]);
@@ -74,6 +127,7 @@ export default async function ManagementPage({ params, searchParams }: {
       query.size ? fetchSection<Security>("/security", token, query) : Promise.resolve(null),
     ]);
     return <AdminFrame section={section} username={inventory.username}>
+      <SecurityTabs mirrors />
       <SecurityView
         data={report && "data" in report ? report.data : "data" in sources ? sources.data : { sources: [] }}
         repositories={inventory.repositories}
@@ -85,10 +139,14 @@ export default async function ManagementPage({ params, searchParams }: {
     </AdminFrame>;
   }
 
-  if (!activity || "error" in activity) return <AdminFrame section={section} username={inventory.username}><ViewError message={activity?.error ?? "Die Aufträge konnten nicht geladen werden."} /></AdminFrame>;
+  const tErrors = await getTranslations("errors");
+  if (!activity || "error" in activity) return <AdminFrame section={section} username={inventory.username}><ViewError message={activity?.error ?? tErrors("loadOperationsFailed")} /></AdminFrame>;
   return <AdminFrame section={section} username={inventory.username}>
     {section === "mirror"
       ? <MirrorsView repositories={inventory.repositories} activity={activity.data} active={input.repository} editable />
       : <StatisticsView repositories={inventory.repositories} activity={activity.data} editable />}
   </AdminFrame>;
 }
+
+const emptyActivity: Activity = { recent: [], mirrors: [], daily: [], storage: [] };
+const emptyRegistry: Registry = { registries: [], registry: null, images: [], image: null, tags: [] };

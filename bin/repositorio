@@ -27,40 +27,27 @@ GetOptions(
   "list",      "add-file=s",      "remove-file=s", "init",
   "server",    "errata",          "update-errata", "package=s",
   "errata-json",
-  "version=s", "arch=s",          "clonetag=s",    "force",
-  "checksums", "loglevel=s",
-  "db-init",   "db-import",        "admin-create=s",
+  "version=s",     "arch=s",         "clonetag=s",    "force",
+  "checksums",     "loglevel=s",
+  "db-init",       "db-import",      "admin-create=s",
+  "token-create=s","token-user=s",   "token-scope=s", "token-days=i",
+  "token-list",    "token-revoke=s",
 );
 
-my @db_commands = grep { exists $cli{$_} } qw(db-init db-import admin-create);
+my @db_commands = grep { exists $cli{$_} } qw(db-init db-import admin-create token-create token-list token-revoke);
 die "Use one database command at a time\n" if @db_commands > 1;
-
-if ($cli{'db-init'}) {
-  Rex::Repositorio::Database->connect_from_env->initialize;
-  print "Repositorio database initialized.\n";
-  exit 0;
-}
-
-if (exists $cli{'admin-create'}) {
-  my $db = Rex::Repositorio::Database->connect_from_env;
-  my $username = $db->create_admin($cli{'admin-create'}, _read_admin_password());
-  print "Administrator '$username' created.\n";
-  exit 0;
-}
 
 my @config_file_locations = (
   "./repositorio.conf", "/etc/rex/repositorio.conf",
   "/usr/local/etc/rex/repositorio.conf",
 );
 
+my %conf;
+my $env_only = ($cli{'db-init'} || exists $cli{'admin-create'} || exists $cli{'token-create'} || $cli{'token-list'} || exists $cli{'token-revoke'})
+  && length($ENV{REPOSITORIO_DB_DSN} // '');
 my ($config_file) = grep { -f $_ } @config_file_locations;
-
-if ( !$config_file ) {
-  confess "No configuration file found.\nLocations: "
-    . join( ", ", @config_file_locations );
-}
-
-my $conf_o = Config::General->new(
+if ($config_file) {
+  my $config = Config::General->new(
     -ConfigFile         => $config_file,
     -UseApacheInclude   => 1,
     -IncludeDirectories => 1,
@@ -68,18 +55,69 @@ my $conf_o = Config::General->new(
     -IncludeRelative    => 1,
     -IncludeAgain       => 1,
     -AllowMultiOptions  => 0,
-);
+  );
+  %conf = $config->getall;
+}
+elsif (!$env_only) {
+  confess "No configuration file found.\nLocations: " . join(", ", @config_file_locations);
+}
 
-my %conf   = $conf_o->getall;
+if ($cli{'db-init'}) {
+  Rex::Repositorio::Database->connect(\%conf)->initialize;
+  print "Repositorio database initialized.\n";
+  exit 0;
+}
+
+if (exists $cli{'admin-create'}) {
+  my $db = Rex::Repositorio::Database->connect(\%conf);
+  my $username = $db->create_admin($cli{'admin-create'}, _read_admin_password());
+  print "Administrator '$username' created.\n";
+  exit 0;
+}
+
+if (exists $cli{'token-create'}) {
+  my $username = $cli{'token-user'};
+  die "Use --token-user=<username> with --token-create\n" unless defined $username && length $username;
+  my $db = Rex::Repositorio::Database->connect(\%conf);
+  my $created = $db->create_api_token(
+    $username,
+    $cli{'token-create'},
+    scope           => $cli{'token-scope'},
+    expires_in_days => $cli{'token-days'},
+    config          => \%conf,
+  );
+  print "$created->{token}\n";
+  print STDERR "Created API token #$created->{id} ($created->{scope}, expires $created->{expiresAt}) for '$created->{username}'.\n";
+  exit 0;
+}
+
+if ($cli{'token-list'}) {
+  my $db = Rex::Repositorio::Database->connect(\%conf);
+  my $tokens = $db->list_api_tokens;
+  for my $t (@$tokens) {
+    my $last_used = $t->{lastUsedAt} // '-';
+    printf "%-4s %-8s %-14s %-16s %-20s %-20s %s\n",
+      $t->{id}, $t->{status}, $t->{scope}, $t->{username}, $t->{expiresAt}, $last_used, $t->{name};
+  }
+  exit 0;
+}
+
+if (exists $cli{'token-revoke'}) {
+  my $db = Rex::Repositorio::Database->connect(\%conf);
+  my $revoked = $db->revoke_api_token($cli{'token-revoke'});
+  die "API token '$cli{'token-revoke'}' not found.\n" unless defined $revoked;
+  print "API token #$revoked revoked.\n";
+  exit 0;
+}
 
 if ($cli{'db-import'}) {
-  my $count = Rex::Repositorio::Database->connect_from_env->import_repositories($conf{Repository} // {});
+  my $count = Rex::Repositorio::Database->connect(\%conf)->import_repositories($conf{Repository} // {});
   print "Imported $count repository definitions.\n";
   exit 0;
 }
 
-if (!$cli{help} && length($ENV{REPOSITORIO_DB_DSN} // '')) {
-  $conf{Repository} = Rex::Repositorio::Database->connect_from_env->repositories;
+if (!$cli{help} && defined Rex::Repositorio::Database->connection_dsn(\%conf)) {
+  $conf{Repository} = Rex::Repositorio::Database->connect(\%conf)->repositories;
 }
 
 my $log_file       = $conf{LogFile} || undef;
@@ -184,6 +222,12 @@ create consistant installations of your server.
 =item --db-import         import repository definitions from repositorio.conf into PostgreSQL
 
 =item --admin-create=NAME create an administrator and read its password from stdin
+
+=item --token-create=NAME create a scoped HS256 JWT API token (requires --token-user; optional --token-scope, --token-days)
+
+=item --token-list        list API tokens and their status
+
+=item --token-revoke=ID   revoke an API token by ID
 
 =item --server            start a server for file delivery. (not available for all repository types)
 

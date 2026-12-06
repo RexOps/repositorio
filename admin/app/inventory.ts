@@ -1,3 +1,5 @@
+import { getTranslations } from "next-intl/server";
+import type { Locale } from "../i18n/config";
 import { requestAdmin } from "./admin-api";
 import type { Repository } from "./repositories";
 
@@ -6,14 +8,28 @@ type Inventory =
   | { mode: "unauthorized" }
   | { mode: "unavailable"; message: string };
 
-export const demoRepositories: Repository[] = [
-  { name: "basis-pakete", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["freigabe-11", "vorschau-12"] },
-  { name: "dokumentation-pakete", format: "Plain", kind: "local", ready: true, architecture: null, distribution: null, component: null, sourceHost: null, snapshots: [] },
-  { name: "release-pakete", format: "Apt", kind: "mirror", ready: true, architecture: "arm64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["freigabe-12"] },
-  { name: "sicherheits-updates", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable-security", component: "main", sourceHost: "security.example.invalid", snapshots: [] },
-  { name: "test-pakete", format: "Yum", kind: "local", ready: false, architecture: "x86_64", distribution: null, component: null, sourceHost: null, snapshots: [] },
-  { name: "werkzeuge", format: "OpenSuSE", kind: "mirror", ready: true, architecture: "x86_64", distribution: null, component: null, sourceHost: "tools.example.invalid", snapshots: ["vorschau-12"] },
-];
+const demoRepositoriesByLocale: Record<Locale, Repository[]> = {
+  en: [
+    { name: "base-packages", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["release-11", "preview-12"] },
+    { name: "docs-packages", format: "Plain", kind: "local", ready: true, architecture: null, distribution: null, component: null, sourceHost: null, snapshots: [] },
+    { name: "release-packages", format: "Apt", kind: "mirror", ready: true, architecture: "arm64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["release-12"] },
+    { name: "security-updates", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable-security", component: "main", sourceHost: "security.example.invalid", snapshots: [] },
+    { name: "test-packages", format: "Yum", kind: "local", ready: false, architecture: "x86_64", distribution: null, component: null, sourceHost: null, snapshots: [] },
+    { name: "tools", format: "OpenSuSE", kind: "mirror", ready: true, architecture: "x86_64", distribution: null, component: null, sourceHost: "tools.example.invalid", snapshots: ["preview-12"] },
+  ],
+  de: [
+    { name: "basis-pakete", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["freigabe-11", "vorschau-12"] },
+    { name: "dokumentation-pakete", format: "Plain", kind: "local", ready: true, architecture: null, distribution: null, component: null, sourceHost: null, snapshots: [] },
+    { name: "release-pakete", format: "Apt", kind: "mirror", ready: true, architecture: "arm64", distribution: "stable", component: "main", sourceHost: "packages.example.invalid", snapshots: ["freigabe-12"] },
+    { name: "sicherheits-updates", format: "Apt", kind: "mirror", ready: true, architecture: "amd64", distribution: "stable-security", component: "main", sourceHost: "security.example.invalid", snapshots: [] },
+    { name: "test-pakete", format: "Yum", kind: "local", ready: false, architecture: "x86_64", distribution: null, component: null, sourceHost: null, snapshots: [] },
+    { name: "werkzeuge", format: "OpenSuSE", kind: "mirror", ready: true, architecture: "x86_64", distribution: null, component: null, sourceHost: "tools.example.invalid", snapshots: ["vorschau-12"] },
+  ],
+};
+
+export function getDemoRepositories(locale: Locale): Repository[] {
+  return demoRepositoriesByLocale[locale];
+}
 
 function isRepository(value: unknown): value is Repository {
   if (!value || typeof value !== "object") return false;
@@ -45,9 +61,10 @@ export async function getInventory(token: string): Promise<Inventory> {
     }
     return { mode: "live", repositories: payload.repositories, username: payload.username };
   } catch {
+    const t = await getTranslations("repositories");
     return {
       mode: "unavailable",
-      message: "Die Repository-Daten konnten nicht geladen werden. Prüfe die API-Adresse und den Repositorio-Server.",
+      message: t("unavailableMessage"),
     };
   }
 }

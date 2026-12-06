@@ -18,7 +18,13 @@ export const initialMirrorDraft: MirrorDraft = {
   ecosystem: "",
 };
 
-type MirrorPreset = Pick<MirrorDraft, "name" | "url" | "ecosystem"> & { label: string } & (
+export type PresetChannelKey = "main" | "updates" | "security";
+
+type MirrorPreset = Pick<MirrorDraft, "name" | "url" | "ecosystem"> & {
+  versionLabel: string;
+  channelKey?: PresetChannelKey;
+  channelText?: string;
+} & (
   | { type: "Apt"; dist: string }
   | { type: "Yum" | "OpenSuSE" }
 );
@@ -28,16 +34,17 @@ type MirrorPresetGroup = { label: string; presets: MirrorPreset[] };
 function aptRelease(name: string, version: string, suite: string, ecosystem: string, archive: string, security: string): MirrorPreset[] {
   const release = { type: "Apt" as const, ecosystem };
   return [
-    { ...release, name, label: `${version} · Hauptrepository`, url: archive, dist: suite },
-    { ...release, name: `${name}-updates`, label: `${version} · Updates`, url: archive, dist: `${suite}-updates` },
-    { ...release, name: `${name}-security`, label: `${version} · Sicherheitsupdates`, url: security, dist: `${suite}-security` },
+    { ...release, name, versionLabel: version, channelKey: "main", url: archive, dist: suite },
+    { ...release, name: `${name}-updates`, versionLabel: version, channelKey: "updates", url: archive, dist: `${suite}-updates` },
+    { ...release, name: `${name}-security`, versionLabel: version, channelKey: "security", url: security, dist: `${suite}-security` },
   ];
 }
 
 function enterpriseRelease(name: string, version: string, ecosystem: string, archive: string): MirrorPreset[] {
   return ["BaseOS", "AppStream"].map((channel) => ({
     name: `${name}-${channel.toLowerCase()}`,
-    label: `${version} · ${channel}`,
+    versionLabel: version,
+    channelText: channel,
     type: "Yum",
     url: `${archive}${channel}/x86_64/os/`,
     ecosystem,
@@ -79,15 +86,15 @@ export const mirrorPresetGroups: MirrorPresetGroup[] = [
   {
     label: "Fedora · x86_64",
     presets: [
-      { name: "fedora-45", label: "Fedora 45 · Everything", type: "Yum", url: "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/", ecosystem: "" },
-      { name: "fedora-45-updates", label: "Fedora 45 · Updates", type: "Yum", url: "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/", ecosystem: "" },
+      { name: "fedora-45", versionLabel: "Fedora 45", channelText: "Everything", type: "Yum", url: "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/", ecosystem: "" },
+      { name: "fedora-45-updates", versionLabel: "Fedora 45", channelKey: "updates", type: "Yum", url: "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/", ecosystem: "" },
     ],
   },
   {
     label: "openSUSE",
     presets: [
-      { name: "opensuse-leap-16.1-oss", label: "openSUSE Leap 16.1 · OSS (x86_64)", type: "OpenSuSE", url: "https://download.opensuse.org/distribution/leap/16.1/repo/oss/x86_64/", ecosystem: "openSUSE:Leap 16.1" },
-      { name: "opensuse-tumbleweed-oss", label: "openSUSE Tumbleweed · OSS", type: "OpenSuSE", url: "https://download.opensuse.org/tumbleweed/repo/oss/", ecosystem: "openSUSE:Tumbleweed" },
+      { name: "opensuse-leap-16.1-oss", versionLabel: "openSUSE Leap 16.1", channelText: "OSS (x86_64)", type: "OpenSuSE", url: "https://download.opensuse.org/distribution/leap/16.1/repo/oss/x86_64/", ecosystem: "openSUSE:Leap 16.1" },
+      { name: "opensuse-tumbleweed-oss", versionLabel: "openSUSE Tumbleweed", channelText: "OSS", type: "OpenSuSE", url: "https://download.opensuse.org/tumbleweed/repo/oss/", ecosystem: "openSUSE:Tumbleweed" },
     ],
   },
 ];

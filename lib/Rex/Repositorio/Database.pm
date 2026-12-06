@@ -5,12 +5,26 @@ use warnings;
 use Digest::SHA 'sha256_hex';
 use Encode 'encode_utf8';
 use JSON::XS ();
+use Rex::Repositorio::Errata::Catalog;
+use Rex::Repositorio::Errata::OSV;
+use Rex::Repositorio::Infrastructure;
+use Rex::Repositorio::JWT;
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Try::Tiny;
 
 # VERSION
 
-use constant SESSION_SECONDS => 8 * 60 * 60;
+use constant {
+  SESSION_SECONDS         => 8 * 60 * 60,
+  DEFAULT_TOKEN_DAYS      => 90,
+  MIN_TOKEN_DAYS          => 1,
+  MAX_TOKEN_DAYS          => 365,
+  MAX_TOKEN_NAME_LENGTH   => 120,
+  LAST_USED_TOUCH_SECONDS => 60,
+};
+
+my $DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=1$5unDrKDpR7I48Y0lnf9rEg$psq6wdltUVeVh+0Vq9fXxBVND1EXnfB88CyPgcr076U';
 
 my $operation_state = q{
   CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
@@ -21,20 +35,48 @@ my $operation_state = q{
 my $operation_fields = qq{id::text, repository, kind, $operation_state AS state, message,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
 
-sub connect_from_env {
-  my ($class) = @_;
-  my $dsn = $ENV{REPOSITORIO_DB_DSN} // '';
-  die "Set REPOSITORIO_DB_DSN to a dbi:Pg: connection string\n" unless $dsn =~ /\Adbi:Pg:/i;
+sub connection_dsn {
+  my ($class, $config) = @_;
+  return $ENV{REPOSITORIO_DB_DSN} if length($ENV{REPOSITORIO_DB_DSN} // '');
+  return unless $config && exists $config->{DatabaseName};
+
+  my $name = $config->{DatabaseName};
+  my $host = $config->{DatabaseHost} // '127.0.0.1';
+  my $port = $config->{DatabasePort} // 5432;
+  my $sslmode = $config->{DatabaseSSLMode};
+  die "DatabaseName must contain only letters, digits, dots, underscores or hyphens\n"
+    unless defined $name && !ref($name) && $name =~ /\A[A-Za-z0-9._-]+\z/;
+  die "DatabaseHost must be a hostname or IP address\n"
+    unless !ref($host) && $host =~ /\A[A-Za-z0-9._:-]+\z/;
+  die "DatabasePort must be an integer between 1 and 65535\n"
+    unless !ref($port) && $port =~ /\A[1-9][0-9]{0,4}\z/ && $port <= 65535;
+  die "Invalid DatabaseSSLMode\n"
+    if defined $sslmode && (ref($sslmode) || $sslmode !~ /\A(?:disable|allow|prefer|require|verify-ca|verify-full)\z/);
+
+  my $dsn = "dbi:Pg:dbname=$name;host=$host;port=$port";
+  return defined $sslmode ? "$dsn;sslmode=$sslmode" : $dsn;
+}
+
+sub connect {
+  my ($class, $config) = @_;
+  my $dsn = $class->connection_dsn($config);
+  die "Configure DatabaseName in repositorio.conf or set REPOSITORIO_DB_DSN to a dbi:Pg: connection string\n"
+    unless defined $dsn && $dsn =~ /\Adbi:Pg:/i;
+  my $user = $ENV{REPOSITORIO_DB_USER};
+  $user //= $config->{DatabaseUser} if $config && !length($ENV{REPOSITORIO_DB_DSN} // '');
 
   require DBI;
-  my $dbh = DBI->connect($dsn, $ENV{REPOSITORIO_DB_USER}, $ENV{REPOSITORIO_DB_PASSWORD}, {
+  my $dbh = DBI->connect($dsn, $user, $ENV{REPOSITORIO_DB_PASSWORD}, {
     RaiseError => 1,
     PrintError => 0,
     AutoCommit => 1,
+    AutoInactiveDestroy => 1,
     pg_enable_utf8 => 1,
   });
   return bless {dbh => $dbh}, $class;
 }
+
+sub connect_from_env { return shift->connect }
 
 sub initialize {
   my ($self) = @_;
@@ -67,6 +109,33 @@ sub initialize {
         ON repositorio_sessions (expires_at)
     });
     $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_settings (
+        key text PRIMARY KEY,
+        value text NOT NULL
+      )
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_api_tokens (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        jti text NOT NULL UNIQUE,
+        name text NOT NULL,
+        username text NOT NULL REFERENCES repositorio_admins (username) ON DELETE CASCADE,
+        scope text NOT NULL CHECK (scope IN ('admin', 'infrastructure')),
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at timestamptz NOT NULL,
+        last_used_at timestamptz,
+        revoked_at timestamptz
+      )
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_api_tokens_username
+        ON repositorio_api_tokens (username, id DESC)
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_api_tokens_expiry
+        ON repositorio_api_tokens (expires_at)
+    });
+    $dbh->do(q{
       CREATE TABLE IF NOT EXISTS repositorio_operations (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         repository text NOT NULL,
@@ -85,8 +154,125 @@ sub initialize {
         ON repositorio_operations (repository, id DESC)
     });
     $dbh->do(q{ALTER TABLE repositorio_operations ADD COLUMN IF NOT EXISTS progress jsonb});
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_osv_catalogs (
+        ecosystem text PRIMARY KEY,
+        releases jsonb NOT NULL DEFAULT '[]',
+        package_count integer NOT NULL DEFAULT 0,
+        imported_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_osv_catalog_entries (
+        ecosystem text NOT NULL REFERENCES repositorio_osv_catalogs (ecosystem) ON DELETE CASCADE,
+        package_key text NOT NULL,
+        release text NOT NULL,
+        advisory_id text NOT NULL,
+        entry_number integer NOT NULL,
+        advisory jsonb NOT NULL,
+        PRIMARY KEY (ecosystem, package_key, release, advisory_id, entry_number)
+      )
+    });
+    Rex::Repositorio::Infrastructure->initialize($dbh);
     return 1;
   });
+}
+
+sub infrastructure {
+  my ($self) = @_;
+  return Rex::Repositorio::Infrastructure->new($self->{dbh});
+}
+
+sub replace_osv_catalog {
+  my ($self, $ecosystem, $archive) = @_;
+  my $json = JSON::XS->new;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    $dbh->do(q{
+      INSERT INTO repositorio_osv_catalogs (ecosystem) VALUES (?) ON CONFLICT DO NOTHING
+    }, undef, $ecosystem);
+    $dbh->selectrow_array('SELECT ecosystem FROM repositorio_osv_catalogs WHERE ecosystem = ? FOR UPDATE', undef, $ecosystem);
+    $dbh->do('DELETE FROM repositorio_osv_catalog_entries WHERE ecosystem = ?', undef, $ecosystem);
+
+    my $insert = $dbh->prepare(q{
+      INSERT INTO repositorio_osv_catalog_entries (ecosystem, package_key, release, advisory_id, entry_number, advisory)
+      SELECT ?, package_key, release, advisory_id, entry_number, advisory
+      FROM jsonb_to_recordset(CAST(? AS jsonb)) AS entry(
+        package_key text, release text, advisory_id text, entry_number integer, advisory jsonb
+      )
+      ON CONFLICT DO NOTHING
+    });
+    my (@batch, %packages, %releases);
+    my $flush = sub {
+      return unless @batch;
+      $insert->execute($ecosystem, $json->encode(\@batch));
+      @batch = ();
+    };
+    Rex::Repositorio::Errata::OSV::each_advisory($archive, $ecosystem, sub {
+      my ($name, $release, $advisory, $position) = @_;
+      my $key = Rex::Repositorio::Errata::Catalog::package_key($ecosystem, $name);
+      $packages{$key} = $releases{$release} = 1;
+      $advisory->{package} = $name;
+      push @batch, {
+        package_key => $key, release => $release, advisory_id => $advisory->{id},
+        entry_number => $position, advisory => $advisory,
+      };
+      $flush->() if @batch >= 100;
+    }, include_releases => 1);
+    die "OSV archive does not contain package data for $ecosystem\n" unless %packages;
+    $flush->();
+    $dbh->do(q{
+      UPDATE repositorio_osv_catalogs SET releases = CAST(? AS jsonb), package_count = ?, imported_at = clock_timestamp()
+      WHERE ecosystem = ?
+    }, undef, $json->encode([sort keys %releases]), scalar(keys %packages), $ecosystem);
+    return scalar keys %packages;
+  });
+}
+
+sub osv_catalogs {
+  my ($self) = @_;
+  my $rows = $self->{dbh}->selectall_arrayref(q{
+    SELECT ecosystem, releases, package_count AS "packageCount",
+      to_char(imported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "importedAt"
+    FROM repositorio_osv_catalogs ORDER BY ecosystem
+  }, {Slice => {}});
+  $_->{releases} = JSON::XS->new->decode($_->{releases}) for @$rows;
+  return $rows;
+}
+
+sub osv_catalog_entries {
+  my ($self, $ecosystem, $package, $release, $limit, $offset) = @_;
+  my $query = 'SELECT advisory, release FROM repositorio_osv_catalog_entries WHERE ecosystem = ? AND package_key = ?';
+  my @parameters = ($ecosystem, Rex::Repositorio::Errata::Catalog::package_key($ecosystem, $package));
+  if (length $release) {
+    $query .= ' AND release = ?';
+    push @parameters, $release;
+  }
+  $query .= ' ORDER BY release, advisory_id, entry_number LIMIT ? OFFSET ?';
+  my $rows = $self->{dbh}->selectall_arrayref($query, {Slice => {}}, @parameters, $limit, $offset);
+  return [map { {%{ JSON::XS->new->decode($_->{advisory}) }, release => $_->{release}} } @$rows];
+}
+
+sub queue_osv_catalog {
+  my ($self, $scope) = @_;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    $dbh->selectrow_array('SELECT pg_advisory_xact_lock(735981, hashtext(?))', undef, $scope);
+    my ($active) = $dbh->selectrow_array(qq{
+      SELECT 1 FROM repositorio_operations
+      WHERE repository = ? AND kind = 'osv_catalog' AND ($operation_state) IN ('queued', 'running') LIMIT 1
+    }, undef, $scope);
+    return if $active;
+    return $self->_insert_operation($scope, 'osv_catalog');
+  });
+}
+
+sub osv_catalog_jobs {
+  my ($self) = @_;
+  return $self->{dbh}->selectall_arrayref(qq{
+    SELECT DISTINCT ON (repository) $operation_fields
+    FROM repositorio_operations WHERE kind = 'osv_catalog' ORDER BY repository, repositorio_operations.id DESC
+  }, {Slice => {}});
 }
 
 sub repositories {
@@ -297,7 +483,7 @@ sub operations {
   my ($self) = @_;
   my $dbh = $self->{dbh};
   my $recent = $dbh->selectall_arrayref(
-    "SELECT $operation_fields FROM repositorio_operations ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
+    "SELECT $operation_fields FROM repositorio_operations WHERE kind <> 'osv_catalog' ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
   my $mirrors = $dbh->selectall_arrayref(qq{
     SELECT DISTINCT ON (repository) $operation_fields FROM repositorio_operations
     WHERE kind = 'mirror' ORDER BY repository, repositorio_operations.id DESC
@@ -361,21 +547,31 @@ sub login {
   $username = _username($username);
   return unless defined $username && defined $password && length($password) && length($password) <= 256;
 
+  my $dbh = $self->{dbh};
+  my $account = $dbh->selectrow_hashref(q{
+    SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
+      FROM repositorio_admins WHERE username = ?
+  }, undef, $username);
+  return if $account && $account->{locked};
+
+  require Crypt::Argon2;
+  unless ($account) {
+    Crypt::Argon2::argon2id_verify($DUMMY_PASSWORD_HASH, encode_utf8($password));
+    return;
+  }
+
+  my $valid = Crypt::Argon2::argon2id_verify($account->{password_hash}, encode_utf8($password));
+
   return $self->_transaction(sub {
-    my ($dbh) = @_;
-    my $account = $dbh->selectrow_hashref(q{
+    my ($tx_dbh) = @_;
+    my $current = $tx_dbh->selectrow_hashref(q{
       SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
         FROM repositorio_admins WHERE username = ? FOR UPDATE
     }, undef, $username);
-    unless ($account) {
-      _password_hash($password);
-      return;
-    }
-    return if $account->{locked};
+    return unless $current && !$current->{locked} && $current->{password_hash} eq $account->{password_hash};
 
-    require Crypt::Argon2;
-    unless (Crypt::Argon2::argon2id_verify($account->{password_hash}, encode_utf8($password))) {
-      $dbh->do(q{
+    unless ($valid) {
+      $tx_dbh->do(q{
         UPDATE repositorio_admins
            SET failed_logins = CASE WHEN failed_logins >= 4 THEN 0 ELSE failed_logins + 1 END,
                locked_until = CASE WHEN failed_logins >= 4 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' END
@@ -386,9 +582,9 @@ sub login {
 
     require Crypt::URandom;
     my $token = unpack 'H*', Crypt::URandom::urandom(32);
-    $dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
-    $dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
-    $dbh->do(q{
+    $tx_dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
+    $tx_dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
+    $tx_dbh->do(q{
       INSERT INTO repositorio_sessions (token_hash, username, expires_at)
       VALUES (?, ?, CURRENT_TIMESTAMP + CAST(? AS integer) * INTERVAL '1 second')
     }, undef, sha256_hex($token), $username, SESSION_SECONDS);
@@ -396,9 +592,16 @@ sub login {
   });
 }
 
+sub _normalize_session_token {
+  my ($token) = @_;
+  return unless defined $token && !ref($token) && $token =~ /\A[0-9a-f]{64}\z/i;
+  return lc $token;
+}
+
 sub session_user {
   my ($self, $token) = @_;
-  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  $token = _normalize_session_token($token);
+  return unless defined $token;
   return scalar $self->{dbh}->selectrow_array(q{
     SELECT username FROM repositorio_sessions
      WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
@@ -407,8 +610,169 @@ sub session_user {
 
 sub revoke_session {
   my ($self, $token) = @_;
-  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  $token = _normalize_session_token($token);
+  return unless defined $token;
   $self->{dbh}->do('DELETE FROM repositorio_sessions WHERE token_hash = ?', undef, sha256_hex($token));
+}
+
+sub jwt_secret {
+  my ($self, $config) = @_;
+  my $env_secret = $ENV{REPOSITORIO_JWT_SECRET};
+  if (defined $env_secret && length $env_secret) {
+    die 'REPOSITORIO_JWT_SECRET must be at least ' . Rex::Repositorio::JWT->MIN_SECRET_BYTES . " bytes\n"
+      if length($env_secret) < Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+    return $env_secret;
+  }
+
+  my $conf_secret = ref($config) eq 'HASH' ? $config->{JwtSecret} : undef;
+  if (defined $conf_secret && !ref($conf_secret) && length $conf_secret) {
+    die 'JwtSecret must be at least ' . Rex::Repositorio::JWT->MIN_SECRET_BYTES . " bytes\n"
+      if length($conf_secret) < Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+    return $conf_secret;
+  }
+
+  my ($secret) = $self->{dbh}->selectrow_array("SELECT value FROM repositorio_settings WHERE key = 'jwt_secret'");
+  return $secret if defined $secret && length($secret) >= Rex::Repositorio::JWT->MIN_SECRET_BYTES;
+
+  require Crypt::URandom;
+  my $generated = unpack 'H*', Crypt::URandom::urandom(32);
+  $self->{dbh}->do(q{
+    INSERT INTO repositorio_settings (key, value) VALUES ('jwt_secret', ?)
+    ON CONFLICT (key) DO NOTHING
+  }, undef, $generated);
+  ($secret) = $self->{dbh}->selectrow_array("SELECT value FROM repositorio_settings WHERE key = 'jwt_secret'");
+  return $secret;
+}
+
+sub create_api_token {
+  my ($self, $username, $name, %opts) = @_;
+  $username = _username($username);
+  die "Use a valid administrator username\n" unless defined $username;
+
+  $name = _token_name($name);
+  die "Use a token name with 1-120 characters\n" unless defined $name;
+
+  my $scope = $opts{scope} // 'infrastructure';
+  die "Token scope must be 'infrastructure' or 'admin'\n"
+    unless !ref($scope) && ($scope eq 'infrastructure' || $scope eq 'admin');
+
+  my $days = $opts{expires_in_days} // DEFAULT_TOKEN_DAYS;
+  die 'Token expiration must be an integer between ' . MIN_TOKEN_DAYS . ' and ' . MAX_TOKEN_DAYS . " days\n"
+    unless defined($days) && !ref($days) && $days =~ /\A[0-9]+\z/
+    && $days >= MIN_TOKEN_DAYS && $days <= MAX_TOKEN_DAYS;
+
+  my ($exists) = $self->{dbh}->selectrow_array('SELECT 1 FROM repositorio_admins WHERE username = ?', undef, $username);
+  die "Administrator '$username' does not exist\n" unless $exists;
+
+  require Crypt::URandom;
+  my $jti = unpack 'H*', Crypt::URandom::urandom(16);
+  my $now = time;
+  my $exp = $now + ($days * 86400);
+  my $secret = $self->jwt_secret($opts{config});
+  my $jwt = Rex::Repositorio::JWT->encode({
+    iss   => Rex::Repositorio::JWT->ISSUER,
+    sub   => $username,
+    jti   => $jti,
+    scope => $scope,
+    iat   => $now,
+    exp   => $exp,
+  }, $secret);
+
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    INSERT INTO repositorio_api_tokens (jti, name, username, scope, expires_at)
+    VALUES (?, ?, ?, ?, to_timestamp(?))
+    RETURNING id::text, name, username, scope,
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
+      to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "expiresAt"
+  }, undef, $jti, $name, $username, $scope, $exp);
+
+  $row->{status} = 'active';
+  $row->{lastUsedAt} = undef;
+  $row->{revokedAt} = undef;
+  $row->{token} = $jwt;
+  return $row;
+}
+
+sub list_api_tokens {
+  my ($self) = @_;
+  return $self->{dbh}->selectall_arrayref(q{
+    SELECT id::text, name, username, scope,
+      CASE
+        WHEN revoked_at IS NOT NULL THEN 'revoked'
+        WHEN expires_at <= CURRENT_TIMESTAMP THEN 'expired'
+        ELSE 'active'
+      END AS status,
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
+      to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "expiresAt",
+      to_char(last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastUsedAt",
+      to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "revokedAt"
+      FROM repositorio_api_tokens
+     ORDER BY id DESC
+  }, {Slice => {}});
+}
+
+sub revoke_api_token {
+  my ($self, $id) = @_;
+  return unless defined($id) && !ref($id) && $id =~ /\A[1-9][0-9]{0,18}\z/;
+  my ($revoked) = $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_api_tokens
+       SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
+     WHERE id = ?
+    RETURNING id::text
+  }, undef, $id);
+  return $revoked;
+}
+
+sub authenticate_bearer {
+  my ($self, $token, $config) = @_;
+  return unless defined $token && !ref($token) && length($token);
+
+  if (defined(my $normalized = _normalize_session_token($token))) {
+    my $username = $self->session_user($normalized);
+    return unless defined $username;
+    return {username => $username, scope => 'admin', authType => 'session'};
+  }
+
+  return unless $token =~ /\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/;
+  my $secret = try { $self->jwt_secret($config) };
+  return unless defined $secret;
+
+  my $claims = Rex::Repositorio::JWT->decode($token, $secret);
+  return unless $claims;
+
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    SELECT id::text, username, scope
+      FROM repositorio_api_tokens
+     WHERE jti = ? AND username = ? AND scope = ?
+       AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+  }, undef, $claims->{jti}, $claims->{sub}, $claims->{scope});
+  return unless $row;
+
+  $self->{dbh}->do(q{
+    UPDATE repositorio_api_tokens
+       SET last_used_at = CURRENT_TIMESTAMP
+     WHERE id = ?
+       AND (last_used_at IS NULL OR last_used_at < CURRENT_TIMESTAMP - CAST(? AS integer) * INTERVAL '1 second')
+  }, undef, $row->{id}, LAST_USED_TOUCH_SECONDS);
+
+  return {
+    username => $row->{username},
+    scope    => $row->{scope},
+    authType => 'jwt',
+    tokenId  => $row->{id},
+  };
+}
+
+sub validate_token_name {
+  my (undef, $value) = @_;
+  return _token_name($value);
+}
+
+sub _token_name {
+  my ($value) = @_;
+  return if !defined($value) || ref($value) || $value =~ /[\x00-\x1f\x7f]/;
+  $value =~ s/\A\s+|\s+\z//g;
+  return length($value) && length($value) <= MAX_TOKEN_NAME_LENGTH ? $value : undef;
 }
 
 sub _username {

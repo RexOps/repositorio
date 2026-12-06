@@ -25,34 +25,17 @@ sub download_url {
 
 sub import_archive {
   my ($destination, $archive, $ecosystem, $source) = @_;
-  my $entry_count = _zip_entry_count($archive);
-  my $zip = IO::Uncompress::Unzip->new($archive, Transparent => 0, Strict => 1)
-    or confess "Cannot open OSV ZIP: $UnzipError";
-
   my $temp = File::Temp->new(TEMPLATE => '.osv-XXXXXX', DIR => dirname($destination));
   close $temp or confess "Cannot close temporary OSV index: $!";
   my (%index, %counts);
   my $db = tie %index, 'DB_File', "$temp", O_RDWR | O_CREAT | O_TRUNC, 0600, $DB_BTREE
     or confess "Cannot create OSV index: $!";
 
-  my ($entries, $next) = (0, 1);
-  while ($next > 0) {
-    my $name = $zip->getHeaderInfo->{Name};
-    my $content = '';
-    my $read;
-    while (($read = $zip->read(my $chunk, 65536)) > 0) {
-      next unless $name =~ /\.json\z/;
-      $content .= $chunk;
-      confess "OSV ZIP entry is too large: $name" if length($content) > 16 * 1024 * 1024;
-    }
-    confess "Cannot read OSV ZIP entry $name: $UnzipError" if $read < 0;
-    _index_document(\%index, \%counts, decode_json($content), $ecosystem) if $name =~ /\.json\z/;
-    $entries++;
-    $next = $zip->nextStream;
-  }
-  confess "Incomplete OSV ZIP: $UnzipError"
-    if $next < 0 || ($entry_count != 65535 && $entries != $entry_count);
-  $zip->close or confess "Cannot close OSV ZIP: $UnzipError";
+  each_advisory($archive, $ecosystem, sub {
+    my ($name, undef, $record) = @_;
+    my $slot = ++$counts{$name};
+    _put($db, "package\0$name\0$slot", encode_json($record));
+  });
   confess "OSV archive does not contain package data for $ecosystem" unless %counts;
 
   _put($db, "packages\0$_", $counts{$_}) for keys %counts;
@@ -66,6 +49,31 @@ sub import_archive {
   chmod(0666 & ~umask(), "$temp") or confess "Cannot set OSV index permissions: $!";
   rename "$temp", $destination or confess "Cannot publish OSV index: $!";
   return scalar keys %counts;
+}
+
+sub each_advisory {
+  my ($archive, $ecosystem, $consume, %options) = @_;
+  my $entry_count = _zip_entry_count($archive);
+  my $zip = IO::Uncompress::Unzip->new($archive, Transparent => 0, Strict => 1)
+    or confess "Cannot open OSV ZIP: $UnzipError";
+  my ($entries, $next) = (0, 1);
+  while ($next > 0) {
+    my $name = $zip->getHeaderInfo->{Name};
+    my $content = '';
+    my $read;
+    while (($read = $zip->read(my $chunk, 65536)) > 0) {
+      next unless $name =~ /\.json\z/;
+      $content .= $chunk;
+      confess "OSV ZIP entry is too large: $name" if length($content) > 16 * 1024 * 1024;
+    }
+    confess "Cannot read OSV ZIP entry $name: $UnzipError" if $read < 0;
+    _each_affected(decode_json($content), $ecosystem, $consume, $options{include_releases}) if $name =~ /\.json\z/;
+    $entries++;
+    $next = $zip->nextStream;
+  }
+  confess "Incomplete OSV ZIP: $UnzipError"
+    if $next < 0 || ($entry_count != 65535 && $entries != $entry_count);
+  $zip->close or confess "Cannot close OSV ZIP: $UnzipError";
 }
 
 sub _zip_entry_count {
@@ -90,30 +98,34 @@ sub _put {
   $db->put($key, $value) == 0 or confess "Cannot write OSV index: $!";
 }
 
-sub _index_document {
-  my ($index, $counts, $record, $ecosystem) = @_;
+sub _each_affected {
+  my ($record, $ecosystem, $consume, $include_releases) = @_;
   confess 'OSV advisory is missing a valid ID' unless ref($record) eq 'HASH'
     && defined $record->{id} && !ref($record->{id}) && length $record->{id};
   return if $record->{withdrawn};
   confess "Invalid affected entries in $record->{id}"
     if exists $record->{affected} && ref($record->{affected}) ne 'ARRAY';
+  my $position = 0;
   for my $affected (@{ $record->{affected} // [] }) {
+    ++$position;
+    next unless ref($affected) eq 'HASH';
     my $package = $affected->{package};
-    next unless ref($package) eq 'HASH' && ($package->{ecosystem} // '') eq $ecosystem;
+    next unless ref($package) eq 'HASH';
+    my $release = $package->{ecosystem} // '';
+    next unless !ref($release) && ($release eq $ecosystem || ($include_releases && index($release, "$ecosystem:") == 0));
     my $name = $package->{name};
     confess "Invalid OSV package name in $record->{id}"
       unless defined $name && !ref($name) && length($name) && $name !~ /\0/;
     confess "Invalid version data in $record->{id}"
       if (exists $affected->{versions} && ref($affected->{versions}) ne 'ARRAY')
       || (exists $affected->{ranges} && ref($affected->{ranges}) ne 'ARRAY');
-    my $slot = ++$counts->{$name};
-    _put(tied(%$index), "package\0$name\0$slot", encode_json({
+    $consume->($name, $release, {
       id => $record->{id}, aliases => $record->{aliases} // [],
       synopsis => $record->{summary} || $record->{details} || '',
       references => $record->{references} // [], modified => $record->{modified},
       versions => $affected->{versions} // [], ranges => $affected->{ranges} // [],
       severity => $affected->{severity} || $record->{severity} || [],
-    }));
+    }, $position);
   }
 }
 

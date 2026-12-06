@@ -477,50 +477,41 @@ sub _run_ftp_archive {
 
   # TODO: should probably check that apt-ftparchive exists and is executable
 
-  system
-    "cd $repo_dir ; apt-ftparchive generate -c=aptftp.conf aptgenerate.conf";
-
-  if ( $? != 0 ) {
+  my $rc = $self->_run_command_in_dir(
+    dir => $repo_dir,
+    cmd => [ 'apt-ftparchive', 'generate', '-c=aptftp.conf', 'aptgenerate.conf' ],
+  );
+  if ( $rc != 0 ) {
     confess "Error running apt-ftparchive generate";
   }
 
-  system
-    "cd $repo_dir ; apt-ftparchive release -c=aptftp.conf dists/$dist >dists/$dist/Release";
-
-  if ( $? != 0 ) {
+  $rc = $self->_run_command_in_dir(
+    dir         => $repo_dir,
+    cmd         => [ 'apt-ftparchive', 'release', '-c=aptftp.conf', "dists/$dist" ],
+    stdout_file => "dists/$dist/Release",
+  );
+  if ( $rc != 0 ) {
     confess "Error running apt-ftparchive release";
   }
 
   if ( exists $self->repo->{gpg} && $self->repo->{gpg}->{key} ) {
     my $key  = $self->repo->{gpg}->{key};
     my $pass = $self->repo->{gpg}->{password};
-    if ( !$pass ) {
+    if ( !defined $pass || !length $pass ) {
       $pass = $self->read_password("GPG key passphrase: ");
     }
 
     unlink "$repo_dir/dists/$dist/Release.gpg";
 
-    my $cmd =
-        "cd $repo_dir ; gpg -u $key "
-      . "--batch --passphrase '"
-      . $pass
-      . "' -bao dists/$dist/Release.gpg dists/$dist/Release";
-
-    system $cmd;
-
-    if ( $? != 0 ) {
-      $cmd =~ s/\Q$pass\E/\*\*\*\*\*\*\*/;
-      confess "Error running gpg sign: $cmd";
-    }
+    $self->_run_gpg_sign(
+      dir            => $repo_dir,
+      passphrase_ref => \$pass,
+      args           => [ '-u', $key, '-bao', "dists/$dist/Release.gpg", "dists/$dist/Release" ],
+    );
 
     # export pub key as asc file
     my $pub_file = $self->repo->{name} . ".asc";
-    $cmd = "cd $repo_dir ; gpg -a --output $pub_file --export $key";
-    system $cmd;
-
-    if ( $? != 0 ) {
-      confess "Error running gpg export: $cmd";
-    }
+    $self->_run_gpg_export( $repo_dir, $key, $pub_file );
   }
 }
 
