@@ -62,12 +62,12 @@ sub register {
 
 sub _proxy_tx {
   my ( $self, $tx, $cb, $filter ) = @_;
-  if ( my $res = $tx->success ) {
+  if ( !$tx->error ) {
     if ( ref $filter eq "CODE" ) {
       $filter->( $self, $tx );
     }
 
-    $self->tx->res($res);
+    $self->tx->res( $tx->res );
     $self->rendered;
     $cb->( $self, $tx );
   }

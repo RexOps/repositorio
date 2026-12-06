@@ -13,6 +13,7 @@ use File::Spec;
 use Params::Validate qw(:all);
 use File::Basename 'dirname';
 use File::Spec::Functions 'catdir';
+use Mojo::Home;
 
 # VERSION
 
@@ -23,7 +24,7 @@ sub startup {
   $self->plugin("Rex::Repositorio::Server::Helper::Common");
   $self->plugin("Rex::Repositorio::Server::Helper::Proxy");
 
-  $self->app->log(
+  $self->log(
     Mojo::Log->new(
       level => 'debug',
     )
@@ -35,16 +36,16 @@ sub startup {
   $r->get('/')->to('file#index');
   $r->get('/:tag')->to('file#index');
   $r->get('/:tag/:repo/errata')->to('errata#query');
-  $r->get('/*')->to('file#serve');
+  $r->get('/*repository_path')->to('file#serve');
 
   # Switch to installable home directory
-  $self->home->parse( catdir( dirname(__FILE__), 'Yum' ) );
+  $self->home( Mojo::Home->new( catdir( dirname(__FILE__), 'Yum' ) ) );
 
   # Switch to installable "public" directory
-  $self->static->paths->[0] = $self->home->rel_dir('public');
+  $self->static->paths->[0] = $self->home->child('public')->to_string;
 
   # Switch to installable "templates" directory
-  $self->renderer->paths->[0] = $self->home->rel_dir('templates');
+  $self->renderer->paths->[0] = $self->home->child('templates')->to_string;
 }
 
 1;

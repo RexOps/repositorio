@@ -25,3 +25,7 @@ tmp
 repo
 .build
 *~
+/.devenv/
+/.direnv/
+/devenv.local.nix
+/devenv.local.yaml
