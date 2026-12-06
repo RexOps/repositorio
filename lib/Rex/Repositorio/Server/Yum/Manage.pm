@@ -16,7 +16,7 @@ use Rex::Repositorio::Server::Yum::Admin::Work;
 
 sub add_mirror {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $type, $upstream) = @{$data}{qw(name type url)};
@@ -67,7 +67,7 @@ sub add_mirror {
 
 sub update_mirror_download {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my $settings = $self->_mirror_download_settings($data);
@@ -102,12 +102,12 @@ sub _mirror_download_settings {
 
 sub operations {
   my ($self) = @_;
-  return $self->_with_session(sub { $self->render(json => shift->operations) });
+  return $self->_with_auth(sub { $self->render(json => shift->operations) });
 }
 
 sub operation_details {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $id = $self->param('id');
     return $self->_error(400, 'Ungültige Auftragsnummer.') unless _valid_operation_id($id);
@@ -120,7 +120,7 @@ sub operation_details {
 
 sub start_operation {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $kind, $tag, $source) = @{$data}{qw(repository kind tag source)};
@@ -170,7 +170,7 @@ sub start_operation {
 
 sub control_operation {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my ($id, $command) = @{$self->_json_body}{qw(id command)};
     return $self->_error(400, 'Ungültige Auftragsaktion.')
@@ -242,7 +242,7 @@ sub _forget_repository {
 
 sub registry {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $config = $self->_database_config($db);
     my @registries = sort grep { ($config->{Repository}->{$_}->{type} // '') eq 'Docker' } keys %{ $config->{Repository} };
@@ -282,7 +282,7 @@ sub registry {
 
 sub delete_registry_tag {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($registry, $image, $tag, $digest) = @{$data}{qw(registry image tag digest)};
@@ -302,7 +302,7 @@ sub delete_registry_tag {
 
 sub security {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $config = $self->_database_config($db);
     my $app = Rex::Repositorio::Server::Yum::Admin::Work->app($config);
@@ -336,7 +336,7 @@ sub security {
 sub security_catalog {
   use utf8;
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $ecosystem = $self->param('ecosystem') // '';
     my $package = $self->param('package') // '';
@@ -367,7 +367,7 @@ sub security_catalog {
 sub refresh_security_catalog {
   use utf8;
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $ecosystem = $self->_json_body->{ecosystem};
     return $self->_error(400, 'Wähle ein verfügbares OSV-Ökosystem.')
@@ -385,7 +385,7 @@ sub refresh_security_catalog {
 
 sub update_security_source {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db) = @_;
     my $data = $self->_json_body;
     my ($name, $mode, $ecosystem) = @{$data}{qw(repository mode ecosystem)};

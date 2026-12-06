@@ -45,9 +45,8 @@ my @config_file_locations = (
 my %conf;
 my $env_only = ($cli{'db-init'} || exists $cli{'admin-create'} || exists $cli{'token-create'} || $cli{'token-list'} || exists $cli{'token-revoke'})
   && length($ENV{REPOSITORIO_DB_DSN} // '');
-unless ($env_only) {
-  my ($config_file) = grep { -f $_ } @config_file_locations;
-  confess "No configuration file found.\nLocations: " . join(", ", @config_file_locations) unless $config_file;
+my ($config_file) = grep { -f $_ } @config_file_locations;
+if ($config_file) {
   my $config = Config::General->new(
     -ConfigFile         => $config_file,
     -UseApacheInclude   => 1,
@@ -58,6 +57,9 @@ unless ($env_only) {
     -AllowMultiOptions  => 0,
   );
   %conf = $config->getall;
+}
+elsif (!$env_only) {
+  confess "No configuration file found.\nLocations: " . join(", ", @config_file_locations);
 }
 
 if ($cli{'db-init'}) {

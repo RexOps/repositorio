@@ -405,37 +405,30 @@ sub _run_createrepo {
     unlink File::Spec->catfile($repo_dir, qw/ repodata repomd.xml.asc /);
   }
 
-  system "cd $repo_dir ; createrepo .";
-  if ( $? != 0 ) {
+  my $rc = $self->_run_command_in_dir(
+    dir => $repo_dir,
+    cmd => [ 'createrepo', '.' ],
+  );
+  if ( $rc != 0 ) {
     confess "Error running createrepo.";
   }
 
   if ( exists $self->repo->{gpg} && $self->repo->{gpg}->{key} ) {
     my $key  = $self->repo->{gpg}->{key};
     my $pass = $self->repo->{gpg}->{password};
-    if ( !$pass ) {
+    if ( !defined $pass || !length $pass ) {
       $pass = $self->read_password("GPG key passphrase: ");
     }
 
-    my $cmd =
-        "cd $repo_dir ; gpg --default-key $key -a --batch --passphrase '"
-      . $pass
-      . "' --detach-sign repodata/repomd.xml";
-    system $cmd;
-
-    if ( $? != 0 ) {
-      $cmd =~ s/\Q$pass\E/\*\*\*\*\*\*\*/;
-      confess "Error running: $cmd";
-    }
+    $self->_run_gpg_sign(
+      dir            => $repo_dir,
+      passphrase_ref => \$pass,
+      args           => [ '--default-key', $key, '-a', '--detach-sign', 'repodata/repomd.xml' ],
+    );
 
     # export pub key as asc file
     my $pub_file = $self->repo->{name} . ".asc";
-    $cmd = "cd $repo_dir ; gpg -a --output $pub_file --export $key";
-    system $cmd;
-
-    if ( $? != 0 ) {
-      confess "Error running gpg export: $cmd";
-    }
+    $self->_run_gpg_export( $repo_dir, $key, $pub_file );
   }
 }
 

@@ -7,8 +7,9 @@ usage() {
 Usage: upload-docker-container-sboms.sh [system-id-or-name]
 
 Set REPOSITORIO_API_URL to the Repositorio backend URL.
-Set REPOSITORIO_USER and optionally REPOSITORIO_PASSWORD (prompted if unset),
-or pass an existing admin session in REPOSITORIO_SESSION_TOKEN.
+Pass an infrastructure- or admin-scoped API token in REPOSITORIO_API_TOKEN,
+pass an existing admin session in REPOSITORIO_SESSION_TOKEN, or set
+REPOSITORIO_USER and optionally REPOSITORIO_PASSWORD (prompted if unset).
 
 If a system is given, it must exist in the Service Tree and each container is
 assigned to a service under that system. If omitted, containers are assigned
@@ -44,9 +45,13 @@ fi
 system_selector=${1-}
 
 # Keep credentials out of curl's command-line arguments and child environments.
+api_token=${REPOSITORIO_API_TOKEN-}
 session_token=${REPOSITORIO_SESSION_TOKEN-}
 login_password=${REPOSITORIO_PASSWORD-}
-unset REPOSITORIO_SESSION_TOKEN REPOSITORIO_PASSWORD
+unset REPOSITORIO_API_TOKEN REPOSITORIO_SESSION_TOKEN REPOSITORIO_PASSWORD
+if [[ -n $api_token && -n $session_token ]]; then
+  die "Set either REPOSITORIO_API_TOKEN or REPOSITORIO_SESSION_TOKEN, not both."
+fi
 
 command -v docker >/dev/null || die "Docker was not found."
 containers=$(docker ps --no-trunc --format '{{.ID}} {{.Names}}') || die "Could not list running Docker containers."
@@ -101,10 +106,17 @@ api_error() {
   printf '%s (HTTP %s)%s\n' "$1" "$http_status" "${message:+: $message}" >&2
 }
 
-if [[ -z $session_token ]]; then
-  [[ -n ${REPOSITORIO_USER-} ]] || die "Set REPOSITORIO_USER or REPOSITORIO_SESSION_TOKEN."
+if [[ -n $api_token ]]; then
+  (( ${#api_token} <= 4096 )) && [[ $api_token =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \
+    || die "Invalid Repositorio API token."
+  bearer_token=$api_token
+elif [[ -n $session_token ]]; then
+  [[ $session_token =~ ^[0-9a-fA-F]{64}$ ]] || die "Invalid Repositorio session token."
+  bearer_token=$session_token
+else
+  [[ -n ${REPOSITORIO_USER-} ]] || die "Set REPOSITORIO_API_TOKEN, REPOSITORIO_SESSION_TOKEN, or REPOSITORIO_USER."
   if [[ -z $login_password ]]; then
-    [[ -t 0 ]] || die "Set REPOSITORIO_PASSWORD or REPOSITORIO_SESSION_TOKEN for unattended runs."
+    [[ -t 0 ]] || die "Set REPOSITORIO_API_TOKEN, REPOSITORIO_SESSION_TOKEN, or REPOSITORIO_PASSWORD for unattended runs."
     IFS= read -rs -p 'Repositorio password: ' login_password
     printf '\n' >&2
   fi
@@ -118,12 +130,12 @@ if [[ -z $session_token ]]; then
     api_error "Repositorio login failed"
     exit 1
   fi
-  session_token=$(jq -er '.token | strings' "$response") || die "Repositorio login failed."
+  bearer_token=$(jq -er '.token | strings | select(test("^[0-9a-fA-F]{64}$"))' "$response") \
+    || die "Repositorio returned an invalid session token."
   own_session=1
 fi
-[[ $session_token =~ ^[0-9a-fA-F]{64}$ ]] || die "Invalid Repositorio session token."
-printf 'Authorization: Bearer %s\n' "$session_token" > "$auth_header"
-unset session_token login_password
+printf 'Authorization: Bearer %s\n' "$bearer_token" > "$auth_header"
+unset api_token session_token bearer_token login_password
 
 refresh_nodes() {
   request /infrastructure || return 1

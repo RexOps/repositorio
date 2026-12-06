@@ -19,8 +19,12 @@ use constant {
   DEFAULT_TOKEN_DAYS      => 90,
   MIN_TOKEN_DAYS          => 1,
   MAX_TOKEN_DAYS          => 365,
+  MAX_TOKEN_NAME_LENGTH   => 120,
   LAST_USED_TOUCH_SECONDS => 60,
 };
+
+my $DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=1$5unDrKDpR7I48Y0lnf9rEg$psq6wdltUVeVh+0Vq9fXxBVND1EXnfB88CyPgcr076U';
 
 my $operation_state = q{
   CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
@@ -66,6 +70,7 @@ sub connect {
     RaiseError => 1,
     PrintError => 0,
     AutoCommit => 1,
+    AutoInactiveDestroy => 1,
     pg_enable_utf8 => 1,
   });
   return bless {dbh => $dbh}, $class;
@@ -542,21 +547,31 @@ sub login {
   $username = _username($username);
   return unless defined $username && defined $password && length($password) && length($password) <= 256;
 
+  my $dbh = $self->{dbh};
+  my $account = $dbh->selectrow_hashref(q{
+    SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
+      FROM repositorio_admins WHERE username = ?
+  }, undef, $username);
+  return if $account && $account->{locked};
+
+  require Crypt::Argon2;
+  unless ($account) {
+    Crypt::Argon2::argon2id_verify($DUMMY_PASSWORD_HASH, encode_utf8($password));
+    return;
+  }
+
+  my $valid = Crypt::Argon2::argon2id_verify($account->{password_hash}, encode_utf8($password));
+
   return $self->_transaction(sub {
-    my ($dbh) = @_;
-    my $account = $dbh->selectrow_hashref(q{
+    my ($tx_dbh) = @_;
+    my $current = $tx_dbh->selectrow_hashref(q{
       SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
         FROM repositorio_admins WHERE username = ? FOR UPDATE
     }, undef, $username);
-    unless ($account) {
-      _password_hash($password);
-      return;
-    }
-    return if $account->{locked};
+    return unless $current && !$current->{locked} && $current->{password_hash} eq $account->{password_hash};
 
-    require Crypt::Argon2;
-    unless (Crypt::Argon2::argon2id_verify($account->{password_hash}, encode_utf8($password))) {
-      $dbh->do(q{
+    unless ($valid) {
+      $tx_dbh->do(q{
         UPDATE repositorio_admins
            SET failed_logins = CASE WHEN failed_logins >= 4 THEN 0 ELSE failed_logins + 1 END,
                locked_until = CASE WHEN failed_logins >= 4 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' END
@@ -567,9 +582,9 @@ sub login {
 
     require Crypt::URandom;
     my $token = unpack 'H*', Crypt::URandom::urandom(32);
-    $dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
-    $dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
-    $dbh->do(q{
+    $tx_dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
+    $tx_dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
+    $tx_dbh->do(q{
       INSERT INTO repositorio_sessions (token_hash, username, expires_at)
       VALUES (?, ?, CURRENT_TIMESTAMP + CAST(? AS integer) * INTERVAL '1 second')
     }, undef, sha256_hex($token), $username, SESSION_SECONDS);
@@ -577,9 +592,16 @@ sub login {
   });
 }
 
+sub _normalize_session_token {
+  my ($token) = @_;
+  return unless defined $token && !ref($token) && $token =~ /\A[0-9a-f]{64}\z/i;
+  return lc $token;
+}
+
 sub session_user {
   my ($self, $token) = @_;
-  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  $token = _normalize_session_token($token);
+  return unless defined $token;
   return scalar $self->{dbh}->selectrow_array(q{
     SELECT username FROM repositorio_sessions
      WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
@@ -588,7 +610,8 @@ sub session_user {
 
 sub revoke_session {
   my ($self, $token) = @_;
-  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  $token = _normalize_session_token($token);
+  return unless defined $token;
   $self->{dbh}->do('DELETE FROM repositorio_sessions WHERE token_hash = ?', undef, sha256_hex($token));
 }
 
@@ -704,8 +727,8 @@ sub authenticate_bearer {
   my ($self, $token, $config) = @_;
   return unless defined $token && !ref($token) && length($token);
 
-  if ($token =~ /\A[0-9a-f]{64}\z/i) {
-    my $username = $self->session_user(lc $token);
+  if (defined(my $normalized = _normalize_session_token($token))) {
+    my $username = $self->session_user($normalized);
     return unless defined $username;
     return {username => $username, scope => 'admin', authType => 'session'};
   }
@@ -740,11 +763,16 @@ sub authenticate_bearer {
   };
 }
 
+sub validate_token_name {
+  my (undef, $value) = @_;
+  return _token_name($value);
+}
+
 sub _token_name {
   my ($value) = @_;
   return if !defined($value) || ref($value) || $value =~ /[\x00-\x1f\x7f]/;
   $value =~ s/\A\s+|\s+\z//g;
-  return length($value) && length($value) <= 120 ? $value : undef;
+  return length($value) && length($value) <= MAX_TOKEN_NAME_LENGTH ? $value : undef;
 }
 
 sub _username {

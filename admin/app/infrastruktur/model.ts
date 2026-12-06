@@ -2,7 +2,7 @@ export type NodeKind = "group" | "system" | "service" | "project";
 export type Relationship = "forwards_to" | "calls" | "depends_on";
 export type Impact = "required" | "redundant" | "unknown";
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
-export type ScanState = "scanning" | "scanned" | "failed" | "interrupted";
+export type ScanState = "queued" | "scanning" | "scanned" | "failed" | "interrupted";
 
 export const nodeLabels = { group: "Gruppe", system: "System", service: "Dienst", project: "Softwareprojekt" };
 export const relationshipLabels = { forwards_to: "leitet weiter an", calls: "ruft auf", depends_on: "hängt ab von" };
@@ -12,7 +12,7 @@ export const severityLabels: Record<Severity, string> = {
 };
 export const severities: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"];
 export const scanLabels: Record<ScanState, string> = {
-  scanning: "Scan läuft", scanned: "Gescannt", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
+  queued: "In Warteschlange", scanning: "Scan läuft", scanned: "Gescannt", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
 };
 
 export type InfraNode = {

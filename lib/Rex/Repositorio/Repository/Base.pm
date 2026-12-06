@@ -23,7 +23,8 @@ use File::Copy;
 use Digest::SHA;
 use Digest::MD5;
 use Errno qw(EAGAIN EINTR EWOULDBLOCK);
-use Fcntl qw(LOCK_EX LOCK_NB);
+use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC LOCK_EX LOCK_NB);
+use POSIX qw(_exit);
 use JSON::XS qw(encode_json decode_json);
 use Rex::Repositorio::Errata;
 use Rex::Repositorio::Repository::DownloadTimeout;
@@ -1027,6 +1028,70 @@ sub get_errata {
 sub errata_report {
   my ($self, %query) = @_;
   return Rex::Repositorio::Errata::report($self, %query);
+}
+
+sub _run_command_in_dir {
+  my ( $self, %opts ) = @_;
+  my $cmd = $opts{cmd};
+  local $SIG{CHLD} = 'DEFAULT';
+  my $pid = fork;
+  confess "Cannot fork command: $!" unless defined $pid;
+  unless ($pid) {
+    chdir $opts{dir} or _exit(126);
+    if ( defined $opts{stdout_file} ) {
+      open STDOUT, '>', $opts{stdout_file} or _exit(126);
+    }
+    exec { $cmd->[0] } @{$cmd} or _exit(127);
+  }
+  waitpid( $pid, 0 );
+  return $?;
+}
+
+sub _run_gpg_sign {
+  my ( $self, %opts ) = @_;
+  my $gpg = $ENV{REPOSITORIO_GPG} || 'gpg';
+  pipe( my $r, my $w ) or confess "Cannot create GPG passphrase pipe: $!";
+  my $flags = fcntl( $r, F_GETFD, 0 );
+  confess "Cannot inspect GPG pipe flags: $!" unless defined $flags;
+  fcntl( $r, F_SETFD, $flags & ~FD_CLOEXEC )
+    or confess "Cannot clear close-on-exec on GPG pipe: $!";
+
+  local $SIG{CHLD} = 'DEFAULT';
+  my $pid = fork;
+  unless ( defined $pid ) {
+    close $r;
+    close $w;
+    confess "Cannot fork gpg: $!";
+  }
+  unless ($pid) {
+    close $w;
+    chdir $opts{dir} or _exit(126);
+    exec { $gpg } $gpg, '--batch', '--yes', '--pinentry-mode', 'loopback',
+      '--passphrase-fd', fileno($r), @{ $opts{args} }
+      or _exit(127);
+  }
+
+  close $r;
+  binmode $w;
+  {
+    local $SIG{PIPE} = 'IGNORE';
+    my $secret_ref = $opts{passphrase_ref};
+    my $secret = ref($secret_ref) eq 'SCALAR' ? $$secret_ref : $opts{passphrase};
+    print {$w} $secret if defined $secret;
+  }
+  close $w;
+  waitpid( $pid, 0 );
+  croak "Error running gpg sign" if $? != 0;
+}
+
+sub _run_gpg_export {
+  my ( $self, $dir, $key, $pub_file ) = @_;
+  my $gpg = $ENV{REPOSITORIO_GPG} || 'gpg';
+  my $rc  = $self->_run_command_in_dir(
+    dir => $dir,
+    cmd => [ $gpg, '-a', '--yes', '--output', $pub_file, '--export', $key ],
+  );
+  croak "Error running gpg export" if $rc != 0;
 }
 
 sub update_errata {

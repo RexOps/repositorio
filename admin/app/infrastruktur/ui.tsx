@@ -53,6 +53,7 @@ export function CveBadges({ cves, scanned, showZero }: { cves: Cve[]; scanned?: 
 
 export function ScanBadge({ scan }: { scan?: ImportSummary }) {
   const tone = scan?.state === "scanned" ? "bg-mint text-brand-strong"
+    : scan?.state === "queued" ? "bg-amber-100 text-amber-950"
     : scan?.state === "scanning" ? "bg-indigo-100 text-indigo-900"
     : scan?.state === "failed" || scan?.state === "interrupted" ? "bg-red-100 text-red-900" : "bg-stone-100 text-muted";
   return <span className={`inline-block rounded-full px-2 py-1 text-xs font-medium ${tone}`}>

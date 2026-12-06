@@ -132,7 +132,7 @@ sub initialize {
       file_count integer NOT NULL,
       findings jsonb NOT NULL DEFAULT '[]',
       cves jsonb NOT NULL DEFAULT '[]',
-      state text NOT NULL DEFAULT 'scanning' CHECK (state IN ('scanning', 'scanned', 'failed')),
+      state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'scanning', 'scanned', 'failed')),
       message text,
       attempt integer NOT NULL DEFAULT 1,
       created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -141,8 +141,40 @@ sub initialize {
     )
   });
   $dbh->do(q{
+    DO $migration$
+    DECLARE
+      constraint_name text;
+    BEGIN
+      FOR constraint_name IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'repositorio_sbom_imports'::regclass
+          AND contype = 'c'
+          AND position('state' in pg_get_constraintdef(oid)) > 0
+          AND position('queued' in pg_get_constraintdef(oid)) = 0
+      LOOP
+        EXECUTE format('ALTER TABLE repositorio_sbom_imports DROP CONSTRAINT %I', constraint_name);
+      END LOOP;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'repositorio_sbom_imports'::regclass
+          AND contype = 'c'
+          AND position('queued' in pg_get_constraintdef(oid)) > 0
+      ) THEN
+        ALTER TABLE repositorio_sbom_imports
+          ADD CONSTRAINT repositorio_sbom_imports_state_check
+            CHECK (state IN ('queued', 'scanning', 'scanned', 'failed'));
+      END IF;
+      ALTER TABLE repositorio_sbom_imports ALTER COLUMN state SET DEFAULT 'queued';
+    END
+    $migration$
+  });
+  $dbh->do(q{
     CREATE INDEX IF NOT EXISTS repositorio_sbom_imports_node
     ON repositorio_sbom_imports (node_id, id DESC)
+  });
+  $dbh->do(q{
+    CREATE INDEX IF NOT EXISTS repositorio_sbom_imports_state
+    ON repositorio_sbom_imports (state, id)
   });
 }
 
@@ -278,8 +310,8 @@ sub create_import {
   my ($self, $node, $filename, $bytes, $inventory) = @_;
   return $self->{dbh}->selectrow_hashref(q{
     INSERT INTO repositorio_sbom_imports
-      (node_id, filename, format, digest, artifact, document, inventory, package_count, file_count)
-    VALUES (?, ?, ?, ?, ?, decode(?, 'base64'), CAST(? AS jsonb), ?, ?) RETURNING id::text, attempt
+      (node_id, filename, format, digest, artifact, document, inventory, package_count, file_count, state)
+    VALUES (?, ?, ?, ?, ?, decode(?, 'base64'), CAST(? AS jsonb), ?, ?, 'queued') RETURNING id::text, attempt
   }, undef, $node, $filename, $inventory->{format}, sha256_hex($bytes), $inventory->{artifact}, encode_base64($bytes, ''),
     $json->encode($inventory), $inventory->{packageCount}, $inventory->{fileCount});
 }
@@ -296,10 +328,50 @@ sub import_details {
 sub retry_import {
   my ($self, $id) = @_;
   return $self->{dbh}->selectrow_hashref(qq{
-    UPDATE repositorio_sbom_imports SET state = 'scanning', message = NULL, finished_at = NULL,
+    UPDATE repositorio_sbom_imports SET state = 'queued', message = NULL, finished_at = NULL,
       started_at = CURRENT_TIMESTAMP, attempt = attempt + 1
-    WHERE id = ? AND ($state) <> 'scanning' RETURNING id::text, attempt
+    WHERE id = ? AND ($state) NOT IN ('queued', 'scanning') RETURNING id::text, attempt
   }, undef, $id);
+}
+
+sub claim_next_scan {
+  my ($self, $limit) = @_;
+  $limit = 2 unless defined $limit && !ref($limit) && $limit =~ /\A[1-9][0-9]*\z/;
+  my $dbh = $self->{dbh};
+  $dbh->begin_work;
+  return try {
+    $dbh->selectrow_array('SELECT pg_advisory_xact_lock(735982, 1)');
+    $dbh->do(q{
+      UPDATE repositorio_sbom_imports
+         SET state = 'failed',
+             message = 'Der Scan wurde unterbrochen. Versuche ihn erneut.',
+             finished_at = CURRENT_TIMESTAMP
+       WHERE state = 'scanning' AND started_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+    });
+    my ($active) = $dbh->selectrow_array("SELECT count(*) FROM repositorio_sbom_imports WHERE state = 'scanning'");
+    if (($active // 0) >= $limit) {
+      $dbh->commit;
+      return;
+    }
+    my $row = $dbh->selectrow_hashref(q{
+      UPDATE repositorio_sbom_imports
+         SET state = 'scanning', started_at = CURRENT_TIMESTAMP
+       WHERE id = (
+         SELECT id FROM repositorio_sbom_imports
+          WHERE state = 'queued'
+          ORDER BY id ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id::text, attempt
+    });
+    $dbh->commit;
+    return $row;
+  } catch {
+    my $error = $_;
+    try { $dbh->rollback };
+    die $error;
+  };
 }
 
 sub scan_input {

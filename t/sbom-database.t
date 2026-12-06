@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use utf8;
 
+use File::Path 'make_path';
 use File::Spec;
 use File::Temp 'tempdir';
 use JSON::XS qw(encode_json);
@@ -118,7 +119,7 @@ sub wait_for_scan {
   for (1 .. 100) {
     Mojo::IOLoop->one_tick if Mojo::IOLoop->is_running;
     $info = $db->infrastructure->import_details($import);
-    return $info if $info->{state} ne 'scanning';
+    return $info if $info->{state} ne 'scanning' && $info->{state} ne 'queued';
     $t->ua->get("$path/imports/$import" => $auth);
     sleep 0.05;
   }
@@ -220,5 +221,93 @@ is $db->infrastructure->node($worker1), undef, 'system node removed with cascade
 is $db->infrastructure->node($k8s_web), undef, 'child service node removed with cascade';
 $t->delete_ok("$path/nodes/$k8s_group" => $auth)->status_is(204);
 is $db->infrastructure->node($k8s_group), undef, 'empty group node removed';
+
+subtest 'S4: concurrent SBOM scans are queued and bounded across workers' => sub {
+  my $burst_dir = File::Spec->catdir($temp, 'burst');
+  my $active_dir = File::Spec->catdir($burst_dir, 'active');
+  make_path($active_dir);
+  my $max_file = File::Spec->catfile($burst_dir, 'max_seen');
+  my $lock_file = File::Spec->catfile($burst_dir, 'concurrency.lock');
+
+  my $slow_scanner = File::Spec->catfile($temp, 'slow-trivy');
+  open my $sfh, '>', $slow_scanner or die $!;
+  print {$sfh} <<'SCRIPT';
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use Fcntl qw(LOCK_EX);
+use File::Spec;
+use Time::HiRes 'sleep';
+
+my $active_dir = $ENV{TEST_BURST_ACTIVE_DIR} or die;
+my $max_file   = $ENV{TEST_BURST_MAX_FILE} or die;
+my $lock_file  = $ENV{TEST_BURST_LOCK_FILE} or die;
+
+my $marker = File::Spec->catfile($active_dir, $$);
+open my $mfh, '>', $marker or die $!;
+close $mfh;
+
+open my $lfh, '>>', $lock_file or die $!;
+flock($lfh, LOCK_EX) or die $!;
+opendir(my $dh, $active_dir) or die $!;
+my $count = grep { !/^\./ } readdir($dh);
+closedir($dh);
+my $prev = 0;
+if (open my $rfh, '<', $max_file) {
+  $prev = <$rfh> // 0;
+  chomp $prev;
+  close $rfh;
+}
+if ($count > $prev) {
+  open my $wfh, '>', $max_file or die $!;
+  print {$wfh} "$count\n";
+  close $wfh;
+}
+close $lfh;
+
+sleep 0.25;
+unlink $marker;
+
+my $out;
+for (my $i = 0; $i < @ARGV; $i++) {
+  $out = $ARGV[$i + 1] if $ARGV[$i] eq '--output' && $i + 1 < @ARGV;
+}
+die "missing --output" unless defined $out;
+open my $ofh, '>', $out or die $!;
+print {$ofh} '{"SchemaVersion":2,"ArtifactName":"burst.sbom","Results":[]}';
+close $ofh;
+SCRIPT
+  close $sfh or die $!;
+  chmod 0700, $slow_scanner or die $!;
+
+  local $ENV{REPOSITORIO_TRIVY} = $slow_scanner;
+  local $ENV{REPOSITORIO_MAX_SBOM_SCANS} = 2;
+  local $ENV{TEST_BURST_ACTIVE_DIR} = $active_dir;
+  local $ENV{TEST_BURST_MAX_FILE} = $max_file;
+  local $ENV{TEST_BURST_LOCK_FILE} = $lock_file;
+
+  my @ids;
+  for my $n (1 .. 5) {
+    $t->post_ok("$path/imports?target=$standalone&filename=burst-$n.cdx.json" => $upload => $bom)
+      ->status_is(202);
+    push @ids, $t->tx->res->json->{id};
+  }
+
+  my $queued = grep { $db->infrastructure->import_details($_)->{state} eq 'queued' } @ids;
+  my $scanning = grep { $db->infrastructure->import_details($_)->{state} eq 'scanning' } @ids;
+  ok($queued >= 1, "excess uploads remain queued ($queued queued)");
+  ok($scanning <= 2, "active scanning count stays bounded ($scanning <= 2)");
+  is($db->infrastructure->claim_next_scan(2), undef, 'another backend process cannot claim above capacity')
+    if $scanning == 2;
+
+  for my $job_id (@ids) {
+    is(wait_for_scan($job_id)->{state}, 'scanned', "queued import $job_id completed");
+  }
+
+  open my $rfh, '<', $max_file or die $!;
+  chomp(my $max_seen = <$rfh>);
+  close $rfh;
+  ok($max_seen >= 1 && $max_seen <= 2, "max observed concurrent scans stayed within limit ($max_seen <= 2)");
+};
 
 done_testing;

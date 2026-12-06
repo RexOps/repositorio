@@ -62,7 +62,7 @@ export function PackageWorkspace({ details }: { details: ImportDetails }) {
   const activePage = Math.min(page, last);
   const start = activePage * PAGE_SIZE;
   const selected = (selectedId && index.byId.get(selectedId)) || packages[start];
-  const pending = details.state === "scanning";
+  const pending = details.state === "queued" || details.state === "scanning";
   const switchTab = (next: typeof tab) => { setTab(next); setQuery(""); setSeverity(""); setPage(0); };
   return <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(240px,300px)]">
     <div className={panel}>

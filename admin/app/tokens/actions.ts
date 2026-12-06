@@ -38,7 +38,7 @@ export async function createApiToken(_: TokenActionState, fields: FormData): Pro
   const rawDays = typeof fields.get("expiresInDays") === "string" ? (fields.get("expiresInDays") as string).trim() : "90";
   const days = Number.parseInt(rawDays, 10);
 
-  if (!name || name.length > 120) {
+  if (!name || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) {
     return { error: "Gib einen Token-Namen mit 1 bis 120 Zeichen ein." };
   }
   if (!Number.isInteger(days) || days < 1 || days > 365) {

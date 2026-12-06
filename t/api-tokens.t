@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use utf8;
 
+use Cwd qw(getcwd);
 use File::Spec;
 use File::Temp 'tempdir';
 use FindBin;
@@ -153,5 +154,118 @@ my $revoke_out = `$^X $bin --token-revoke=$cli_id`;
 is($?, 0, 'CLI --token-revoke exited cleanly');
 like($revoke_out, qr/revoked/, 'CLI --token-revoke confirmed revocation');
 $app->get_ok('/_repositorio/admin/infrastructure' => {Authorization => "Bearer $cli_jwt"})->status_is(401);
+
+subtest 'I1: CLI and server resolve the same JWT signing key across all sources' => sub {
+  # 1) Explicit REPOSITORIO_JWT_SECRET environment override
+  {
+    local $ENV{REPOSITORIO_JWT_SECRET} = 'env-signing-key-with-at-least-32-bytes';
+    my $env_app = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+    my $jwt = `$^X $bin --token-create=env-key --token-user=maintainer --token-scope=infrastructure`;
+    chomp $jwt;
+    is($?, 0, 'CLI --token-create succeeded with REPOSITORIO_JWT_SECRET');
+    $env_app->get_ok('/_repositorio/admin/infrastructure' => {Authorization => "Bearer $jwt"})->status_is(200);
+  }
+
+  # 2) REPOSITORIO_DB_DSN set + JwtSecret in repositorio.conf (no REPOSITORIO_JWT_SECRET)
+  {
+    my $conf_dir = tempdir(CLEANUP => 1);
+    my $file_secret = 'conf-file-jwt-secret-with-at-least-32-bytes';
+    open my $cfh, '>', File::Spec->catfile($conf_dir, 'repositorio.conf') or die $!;
+    print {$cfh} "RepositoryRoot = $root\nJwtSecret = $file_secret\n";
+    close $cfh or die $!;
+
+    local $ENV{REPO_CONFIG} = encode_json({RepositoryRoot => $root, JwtSecret => $file_secret, Repository => {}});
+    my $conf_app = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+
+    my $orig_cwd = getcwd();
+    chdir $conf_dir or die $!;
+    my $jwt = `$^X $bin --token-create=conf-key --token-user=maintainer --token-scope=infrastructure`;
+    my $rc = $?;
+    chdir $orig_cwd or die $!;
+    chomp $jwt;
+    is($rc, 0, 'CLI --token-create succeeded with REPOSITORIO_DB_DSN and repositorio.conf JwtSecret');
+    $conf_app->get_ok('/_repositorio/admin/infrastructure' => {Authorization => "Bearer $jwt"})->status_is(200);
+  }
+};
+
+subtest 'C2: token-name validation is shared across API and CLI and errors preserve status' => sub {
+  my $exact_120 = 'a' x 120;
+  my $over_121  = 'b' x 121;
+
+  $app->post_ok('/_repositorio/admin/tokens' => $session_auth => json => {
+    name => "  $exact_120  ", scope => 'infrastructure', expiresInDays => 30,
+  })->status_is(201)->json_is('/name', $exact_120);
+
+  for my $bad ($over_121, "  $over_121  ", "bad\ncontrol", "   ") {
+    $app->post_ok('/_repositorio/admin/tokens' => $session_auth => json => {
+      name => $bad, scope => 'infrastructure', expiresInDays => 30,
+    })->status_is(400)->json_is('/error', 'Gib einen Token-Namen mit 1 bis 120 Zeichen ein.');
+  }
+
+  my $cli_ok = `$^X $bin --token-create="  $exact_120  " --token-user=maintainer --token-scope=infrastructure`;
+  is($?, 0, 'CLI accepts trimmed 120-character token name');
+  my $cli_bad = `$^X $bin --token-create="$over_121" --token-user=maintainer --token-scope=infrastructure 2>&1`;
+  isnt($?, 0, 'CLI rejects 121-character token name');
+  like($cli_bad, qr/1-120/, 'CLI validation error mentions 1-120 length limit');
+
+  local $ENV{REPO_CONFIG} = encode_json({RepositoryRoot => $root, JwtSecret => 'too-short', Repository => {}});
+  my $broken = Test::Mojo->new('Rex::Repositorio::Server::Yum');
+  $broken->post_ok('/_repositorio/admin/tokens' => $session_auth => json => {
+    name => 'valid-name', scope => 'infrastructure', expiresInDays => 30,
+  })->status_is(500)->json_is('/error', 'Der API-Token konnte nicht erstellt werden.');
+};
+
+subtest 'C1: table-driven route authorization matrix for admin and infrastructure scopes' => sub {
+  $app->post_ok('/_repositorio/admin/tokens' => $session_auth => json => {
+    name => 'matrix-infra', scope => 'infrastructure', expiresInDays => 7,
+  })->status_is(201);
+  my $matrix_infra_auth = {Authorization => 'Bearer ' . $app->tx->res->json->{token}};
+
+  my @routes = (
+    ['GET',    '/_repositorio/admin/repositories',                 'admin'],
+    ['GET',    '/_repositorio/admin/tokens',                       'admin'],
+    ['POST',   '/_repositorio/admin/tokens',                       'admin'],
+    ['DELETE', '/_repositorio/admin/tokens/999999',                'admin'],
+    ['POST',   '/_repositorio/admin/mirrors',                      'admin'],
+    ['PUT',    '/_repositorio/admin/mirrors/download',             'admin'],
+    ['GET',    '/_repositorio/admin/operations',                   'admin'],
+    ['GET',    '/_repositorio/admin/operations/999999',            'admin'],
+    ['POST',   '/_repositorio/admin/operations',                   'admin'],
+    ['POST',   '/_repositorio/admin/operations/control',           'admin'],
+    ['GET',    '/_repositorio/admin/registry',                     'admin'],
+    ['DELETE', '/_repositorio/admin/registry/tag',                 'admin'],
+    ['GET',    '/_repositorio/admin/security',                     'admin'],
+    ['GET',    '/_repositorio/admin/security/catalog',             'admin'],
+    ['POST',   '/_repositorio/admin/security/catalog',             'admin'],
+    ['PUT',    '/_repositorio/admin/security/source',              'admin'],
+    ['GET',    '/_repositorio/admin/infrastructure',               'infrastructure'],
+    ['POST',   '/_repositorio/admin/infrastructure/nodes',         'infrastructure'],
+    ['PUT',    '/_repositorio/admin/infrastructure/nodes/999999',  'infrastructure'],
+    ['DELETE', '/_repositorio/admin/infrastructure/nodes/999999',  'infrastructure'],
+    ['PUT',    '/_repositorio/admin/infrastructure/nodes/999999/position', 'infrastructure'],
+    ['POST',   '/_repositorio/admin/infrastructure/links',         'infrastructure'],
+    ['PUT',    '/_repositorio/admin/infrastructure/links/999999',  'infrastructure'],
+    ['DELETE', '/_repositorio/admin/infrastructure/links/999999',  'infrastructure'],
+    ['POST',   '/_repositorio/admin/infrastructure/imports',       'infrastructure'],
+    ['GET',    '/_repositorio/admin/infrastructure/imports/999999', 'infrastructure'],
+    ['POST',   '/_repositorio/admin/infrastructure/imports/999999/rescan', 'infrastructure'],
+  );
+
+  for my $entry (@routes) {
+    my ($method, $path, $scope) = @$entry;
+    my $m = lc($method) . '_ok';
+    $app->$m($path)->status_is(401, "$method $path requires credentials");
+    if ($scope eq 'admin') {
+      $app->$m($path => $matrix_infra_auth)->status_is(403, "$method $path rejects infrastructure scope");
+    } else {
+      $app->$m($path => $matrix_infra_auth);
+      my $code = $app->tx->res->code;
+      ok($code != 401 && $code != 403, "$method $path permits infrastructure scope (got $code)");
+    }
+    $app->$m($path => $admin_auth);
+    my $acode = $app->tx->res->code;
+    ok($acode != 401 && $acode != 403, "$method $path permits admin scope (got $acode)");
+  }
+};
 
 done_testing();

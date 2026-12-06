@@ -12,15 +12,15 @@ my %parent_kind = (system => 'group', service => 'system', project => 'group');
 
 sub overview {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my ($db, $username) = @_;
     return $self->render(json => { %{ $db->infrastructure->overview }, username => $username });
-  }, scope => 'infrastructure');
+  });
 }
 
 sub save_node {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $data = $self->req->json;
     return $self->_error(400, 'Ungültige Eingabedaten.') unless ref($data) eq 'HASH';
@@ -63,12 +63,12 @@ sub save_node {
     my $node = $store->save_node($id, $kind, $parent, $name, $environment, $external_id);
     return $self->_error(409, 'Dieser Name oder diese externe Kennung wird bereits verwendet.') unless $node;
     return $self->render(status => (defined($id) ? 200 : 201), json => $node);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub delete_node {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     return $self->_error(400, 'Ungültiger Eintrag.') unless _id($id);
@@ -78,12 +78,12 @@ sub delete_node {
     return $self->_error(404, 'Eintrag nicht gefunden.') if $result eq 'not_found';
     return $self->_error(409, 'Der Eintrag enthält noch untergeordnete Einträge.') if $result eq 'has_children';
     return $self->rendered(204);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub save_position {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     my $data = $self->req->json;
@@ -94,7 +94,7 @@ sub save_position {
     return $self->_error(409, 'Der Eintrag liegt inzwischen auf einer anderen Ebene.')
       unless $store->save_position($id, @{$data}{qw(parentId x y)});
     return $self->rendered(204);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub _coordinate {
@@ -104,7 +104,7 @@ sub _coordinate {
 
 sub save_link {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     return $self->_error(400, 'Ungültige Verbindung.') if defined($id) && !_id($id);
@@ -129,23 +129,23 @@ sub save_link {
     }
     return $self->_error(409, 'Diese Verbindung existiert bereits.') unless $link;
     return $self->render(json => $link);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub delete_link {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     return $self->_error(400, 'Ungültige Verbindung.') unless _id($id);
     return $self->_error(404, 'Verbindung nicht gefunden.') unless $store->delete_link($id);
     return $self->rendered(204);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub upload {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $target = $self->param('target');
     my $node = _id($target) ? $store->node($target) : undef;
@@ -153,6 +153,8 @@ sub upload {
       unless $node && $node->{kind} ne 'group';
     my $filename = _label($self->param('filename'), 255);
     return $self->_error(400, 'Gib einen gültigen Dateinamen an.') unless defined $filename;
+    return $self->_error(413, 'Die SBOM-Datei darf höchstens 10 MiB groß sein.')
+      if $self->req->content->asset->size > Rex::Repositorio::SBOM::MAX_UPLOAD;
     my $bytes = $self->req->body;
     return $self->_error(413, 'Die SBOM-Datei darf höchstens 10 MiB groß sein.')
       if length($bytes) > Rex::Repositorio::SBOM::MAX_UPLOAD;
@@ -160,41 +162,70 @@ sub upload {
     return $self->_error(422, 'Die Datei konnte nicht gelesen werden. Unterstützt werden CycloneDX-JSON und SPDX 2.x.')
       unless $inventory;
     my $job = $store->create_import($target, $filename, $bytes, $inventory);
-    $self->_scan($job);
+    $self->_pump_scans;
     return $self->render(status => 202, json => {id => $job->{id}});
-  }, scope => 'infrastructure');
+  });
 }
 
 sub import_details {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     return $self->_error(400, 'Ungültiger Import.') unless _id($id);
     my $details = $store->import_details($id);
     return $self->_error(404, 'Import nicht gefunden.') unless $details;
     return $self->render(json => $details);
-  }, scope => 'infrastructure');
+  });
 }
 
 sub rescan {
   my ($self) = @_;
-  return $self->_with_session(sub {
+  return $self->_with_auth(sub {
     my $store = shift->infrastructure;
     my $id = $self->stash('id');
     return $self->_error(400, 'Ungültiger Import.') unless _id($id);
     my $job = $store->retry_import($id);
     return $self->_error(409, 'Der Import fehlt oder wird bereits gescannt.') unless $job;
-    $self->_scan($job);
+    $self->_pump_scans;
     return $self->render(status => 202, json => {id => $job->{id}});
-  }, scope => 'infrastructure');
+  });
 }
 
-sub _scan {
-  my ($self, $job) = @_;
+sub _max_concurrent_scans {
+  my ($self) = @_;
+  my $raw = $ENV{REPOSITORIO_MAX_SBOM_SCANS};
+  $raw = $self->config->{MaxConcurrentSbomScans} unless defined $raw && length $raw;
+  return 2 unless defined $raw && !ref($raw) && $raw =~ /\A[1-9][0-9]*\z/;
+  my $limit = 0 + $raw;
+  return $limit > 64 ? 64 : $limit;
+}
+
+sub _pump_scans {
+  my ($self) = @_;
+  return _pump_scans_with($self->config, $self->app->log, $self->_max_concurrent_scans);
+}
+
+sub _pump_scans_with {
+  my ($config, $logger, $limit) = @_;
+  my $store = eval { Rex::Repositorio::Database->connect($config)->infrastructure };
+  unless ($store) {
+    $logger->error('Repositorio SBOM scan queue failed while connecting to PostgreSQL');
+    return;
+  }
+  while (1) {
+    my $job = eval { $store->claim_next_scan($limit) };
+    unless ($job) {
+      $logger->error('Repositorio SBOM scan queue failed while claiming next job') if $@;
+      last;
+    }
+    _launch_scan($config, $logger, $limit, $job);
+  }
+}
+
+sub _launch_scan {
+  my ($config, $logger, $limit, $job) = @_;
   my ($id, $attempt) = @{$job}{qw(id attempt)};
-  my $logger = $self->app->log;
-  my $config = $self->config;
   Mojo::IOLoop::Subprocess->new->run(sub {
     my $store = Rex::Repositorio::Database->connect($config)->infrastructure;
     my ($bytes, $inventory) = $store->scan_input($id, $attempt);
@@ -203,12 +234,14 @@ sub _scan {
     $store->finish_scan($id, $attempt, $findings, $cves, $error);
   }, sub {
     my (undef, $error) = @_;
-    return unless $error;
-    $logger->error("Repositorio SBOM scan worker failed for import $id");
-    eval {
-      Rex::Repositorio::Database->connect($config)->infrastructure
-        ->finish_scan($id, $attempt, [], [], 'Der Scan wurde unterbrochen. Versuche ihn erneut.');
-    };
+    if ($error) {
+      $logger->error("Repositorio SBOM scan worker failed for import $id");
+      eval {
+        Rex::Repositorio::Database->connect($config)->infrastructure
+          ->finish_scan($id, $attempt, [], [], 'Der Scan wurde unterbrochen. Versuche ihn erneut.');
+      };
+    }
+    _pump_scans_with($config, $logger, $limit);
   });
 }
 

@@ -183,7 +183,6 @@ sub server {
   else {
     delete $ENV{'REPO_NAME'};
   }
-  $ENV{'MOJO_MAX_MESSAGE_SIZE'} = 1024 * 1024 * 1024 * 1024; # set max_message_size astronomically high / TODO: make it configurable
   if ( $server_type eq "Apt"
     || $server_type eq "OpenSuSE"
     || $server_type eq "Plain" )

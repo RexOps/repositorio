@@ -16,8 +16,10 @@ sub register {
       my $cb      = shift || sub { };
       my $filter  = shift;
       my $headers = shift || {};
+      my %args    = @_;
+      my $repo    = delete $args{repo} || $c->repo;
 
-      if ( $c->repo->{proxy} ne "true" ) {
+      if ( lc( $repo->{proxy} // 'false' ) !~ /\A(?:true|on)\z/ ) {
         $c->app->log->debug("No proxy support for this repository.");
         $c->render( text => 'no proxy support', status => 500 );
         return;
@@ -29,17 +31,16 @@ sub register {
       $ua->max_redirects(5);
       $ua->proxy->detect;
 
-      if ( $c->repo->{ca} ) {
-        $ua->ca( $c->repo->{ca} );
+      if ( $repo->{ca} ) {
+        $ua->ca( $repo->{ca} );
       }
-      if ( $c->repo->{key} ) {
-        $ua->key( $c->repo->{key} );
+      if ( $repo->{key} ) {
+        $ua->key( $repo->{key} );
       }
-      if ( $c->repo->{cert} ) {
-        $ua->cert( $c->repo->{cert} );
+      if ( $repo->{cert} ) {
+        $ua->cert( $repo->{cert} );
       }
 
-      my %args = @_;
       $url->query( $c->req->params ) if ( $args{with_query_params} );
 
       if ( Mojo::IOLoop->is_running ) {
@@ -79,7 +80,7 @@ sub _proxy_tx {
         . $error->{code} . ") "
         . $error->{message}
         . " [url: "
-        . $tx->req->url
+        . $self->redact_url( $tx->req->url )
         . "]" );
     $self->render( status => 500, text => 'Failed to fetch data from backend' );
   }

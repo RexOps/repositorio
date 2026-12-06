@@ -143,7 +143,7 @@ function Imports({ data, active, tree, details, editable }: {
           <p className="break-all font-mono text-xs text-muted" title="SHA-256 der importierten Datei">SHA-256 {details.digest}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ScanBadge scan={details} />{editable && details.state !== "scanning" && <RescanForm id={details.id} />}
+          <ScanBadge scan={details} />{editable && details.state !== "scanning" && details.state !== "queued" && <RescanForm id={details.id} />}
         </div>
       </div>
       <PackageWorkspace key={details.id} details={details} />
@@ -188,8 +188,9 @@ export function InfrastructureView({ data, selection, details, detailsError, edi
   const tree = useMemo(() => hierarchy(data.nodes), [data.nodes]);
   const scans = useMemo(() => new Map(data.latest.map(scan => [scan.nodeId, scan])), [data.latest]);
   const active = selection.nodeId ? tree.byId.get(selection.nodeId) : undefined;
-  const scanning = details?.state === "scanning" || data.latest.some(scan => scan.state === "scanning")
-    || data.imports.some(scan => scan.state === "scanning");
+  const isPending = (state?: string) => state === "scanning" || state === "queued";
+  const scanning = isPending(details?.state) || data.latest.some(scan => isPending(scan.state))
+    || data.imports.some(scan => isPending(scan.state));
   useEffect(() => {
     if (!editable || !scanning) return;
     const interval = window.setInterval(() => {
