@@ -1,13 +1,16 @@
+import type { Locale } from "../../i18n/config";
 import type { ImportDetails, Infrastructure, LatestImport } from "./model";
 
-export function demoInfrastructure() {
+export function demoInfrastructure(locale: Locale = "en") {
+  const isDe = locale === "de";
+  const prod = isDe ? "Produktion" : "Production";
   const nodes: Infrastructure["nodes"] = [
     { id: "1", kind: "group", parentId: null, name: "Team Commerce", environment: null },
-    { id: "2", kind: "group", parentId: null, name: "Team Finanzen", environment: null },
-    { id: "3", kind: "group", parentId: null, name: "Team Plattform", environment: null },
-    { id: "4", kind: "system", parentId: "1", name: "edge-prod-01", environment: "Produktion" },
-    { id: "5", kind: "system", parentId: "1", name: "shop-prod-01", environment: "Produktion" },
-    { id: "6", kind: "system", parentId: "2", name: "payments-prod-01", environment: "Produktion" },
+    { id: "2", kind: "group", parentId: null, name: isDe ? "Team Finanzen" : "Team Finance", environment: null },
+    { id: "3", kind: "group", parentId: null, name: isDe ? "Team Plattform" : "Team Platform", environment: null },
+    { id: "4", kind: "system", parentId: "1", name: "edge-prod-01", environment: prod },
+    { id: "5", kind: "system", parentId: "1", name: "shop-prod-01", environment: prod },
+    { id: "6", kind: "system", parentId: "2", name: "payments-prod-01", environment: prod },
     { id: "7", kind: "system", parentId: "3", name: "monitoring-stage-01", environment: "Staging" },
     { id: "8", kind: "service", parentId: "4", name: "edge-lb", environment: null },
     { id: "9", kind: "service", parentId: "5", name: "checkout-api", environment: null },
@@ -41,6 +44,9 @@ export function demoInfrastructure() {
       { id: "CVE-2024-47874", severity: "MEDIUM" },
     ],
   };
+  const sshBypassTitle = isDe
+    ? "Autorisierungs-Bypass in golang.org/x/crypto/ssh"
+    : "Authorization bypass in golang.org/x/crypto/ssh";
   const checkoutDetails: ImportDetails = {
     ...checkoutScan,
     inventory: {
@@ -53,9 +59,9 @@ export function demoInfrastructure() {
       ],
     },
     findings: [
-      { id: "CVE-2024-45337", severity: "CRITICAL", componentId: "crypto", title: "Autorisierungs-Bypass in golang.org/x/crypto/ssh", package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "" },
+      { id: "CVE-2024-45337", severity: "CRITICAL", componentId: "crypto", title: sshBypassTitle, package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "" },
       { id: "GHSA-7rjr-3q55-vv33", severity: "HIGH", componentId: "tar", title: "Denial of Service in node-tar", package: "tar", version: "6.1.15", fixedVersion: "6.2.1", path: "" },
-      { id: "CVE-2024-28863", severity: "HIGH", componentId: "tar", title: "Tiefe Archiv-Verschachtelung in node-tar", package: "tar", version: "6.1.15", fixedVersion: "6.2.1", path: "" },
+      { id: "CVE-2024-28863", severity: "HIGH", componentId: "tar", title: isDe ? "Tiefe Archiv-Verschachtelung in node-tar" : "Deep archive nesting in node-tar", package: "tar", version: "6.1.15", fixedVersion: "6.2.1", path: "" },
     ],
   };
   const catalogDetails: ImportDetails = {
@@ -71,8 +77,8 @@ export function demoInfrastructure() {
       ],
     },
     findings: [
-      { id: "CVE-2024-45337", severity: "CRITICAL", componentId: "crypto", title: "Autorisierungs-Bypass in golang.org/x/crypto/ssh", package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "" },
-      { id: "CVE-2024-47874", severity: "MEDIUM", componentId: "starlette", title: "Ungesicherte Paketverarbeitung in Starlette", package: "starlette", version: "0.37.2", fixedVersion: "", path: "" },
+      { id: "CVE-2024-45337", severity: "CRITICAL", componentId: "crypto", title: sshBypassTitle, package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "" },
+      { id: "CVE-2024-47874", severity: "MEDIUM", componentId: "starlette", title: isDe ? "Ungesicherte Paketverarbeitung in Starlette" : "Insecure multipart handling in Starlette", package: "starlette", version: "0.37.2", fixedVersion: "", path: "" },
     ],
   };
   return { data: { nodes, links, latest: [checkoutScan, catalogScan], imports: [catalogScan, checkoutScan] }, details: [checkoutDetails, catalogDetails] };

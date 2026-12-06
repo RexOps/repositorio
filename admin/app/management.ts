@@ -1,3 +1,4 @@
+import { getTranslations } from "next-intl/server";
 import { requestAdmin, type AdminEndpoint } from "./admin-api";
 
 export type Operation = {
@@ -76,13 +77,14 @@ export type SecurityCatalog = {
 export async function fetchSection<T>(path: AdminEndpoint, token: string, query?: URLSearchParams): Promise<
   { data: T } | { error: string }
 > {
+  const tErrors = await getTranslations("errors");
   try {
     const response = await requestAdmin(path, undefined, token, query);
     if (response.ok) return { data: await response.json() as T };
     const result = await response.json();
     return { error: response.status < 500 && typeof result.error === "string"
-      ? result.error : "Die Daten konnten nicht geladen werden." };
+      ? result.error : tErrors("loadDataFailed") };
   } catch {
-    return { error: "Die Verbindung zur Admin-API ist gerade nicht verfügbar." };
+    return { error: tErrors("adminApiUnavailable") };
   }
 }

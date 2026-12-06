@@ -1,5 +1,6 @@
 "use client";
 
+import { useFormatter, useTranslations } from "next-intl";
 import { useEffect, useMemo, useRef } from "react";
 import {
   Handle,
@@ -16,11 +17,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Box, ChevronDown, ChevronUp, Focus, GitFork, Minus, Plus, ShieldAlert, X } from "lucide-react";
-import { severityLabels, severities, type Severity } from "./model";
+import { severities } from "./model";
 import { severityStyle } from "./ui";
 import { EdgeRouting, RoutedEdge } from "./routed-edge";
 import {
   SMART_ROUTING_NODE_LIMIT,
+  UNLINKED_GROUP_ID,
   type OriginPathSummary,
   type PackageTreeMode,
   type PositionedNode,
@@ -37,6 +39,7 @@ type CardNodeData = PositionedNode & {
 type BatchNodeData = PositionedNode & {
   parentId: string;
   remainingCount: number;
+  treeMode: PackageTreeMode;
   onLoadMore: (parentId: string) => void;
 };
 
@@ -47,11 +50,14 @@ type TreeFlowNode = PkgCardNode | PkgBatchNode;
 const edgeTypes = { routed: RoutedEdge };
 const fitOptions = { padding: 0.16, maxZoom: 1 };
 
-function formatSubtreeSeveritySummary(summary: SeveritySummary): string {
+function formatSubtreeSeveritySummary(
+  summary: SeveritySummary,
+  tSev: ReturnType<typeof useTranslations<"infrastructure.severityLabels">>,
+): string {
   const parts: string[] = [];
   for (const level of severities) {
     const count = summary.counts[level];
-    if (count) parts.push(`${count} ${severityLabels[level]}`);
+    if (count) parts.push(`${count} ${tSev(level)}`);
   }
   return parts.slice(0, 2).join(" · ");
 }
@@ -71,30 +77,37 @@ function cardTone(data: CardNodeData): string {
   return "border-line bg-white text-ink";
 }
 
-function roleBadge(data: CardNodeData): { label: string; className: string } | null {
+function roleBadge(
+  data: CardNodeData,
+  t: ReturnType<typeof useTranslations<"infrastructure.packageTree">>,
+): { label: string; className: string } {
   if (data.role === "focus") {
-    return { label: "Fokus-Paket", className: "bg-red-700 text-white" };
+    return { label: t("roles.focus"), className: "bg-red-700 text-white" };
   }
   if (data.role === "root") {
-    return { label: "Root-Komponente", className: "bg-mint text-brand-strong" };
+    return { label: t("roles.root"), className: "bg-mint text-brand-strong" };
   }
   if (data.role === "dependent_direct") {
-    return { label: "Direkt abhängig", className: "bg-indigo-100 text-indigo-900" };
+    return { label: t("roles.dependent_direct"), className: "bg-indigo-100 text-indigo-900" };
   }
   if (data.role === "dependent_indirect") {
-    return { label: "Indirekt abhängig", className: "bg-slate-200 text-slate-800" };
+    return { label: t("roles.dependent_indirect"), className: "bg-slate-200 text-slate-800" };
   }
   if (data.role === "unlinked") {
-    return { label: "Ohne Pfad", className: "bg-stone-100 text-stone-700" };
+    return { label: t("roles.unlinked"), className: "bg-stone-100 text-stone-700" };
   }
   if (data.role === "direct") {
-    return { label: "Direkt", className: "border border-line bg-canvas text-muted" };
+    return { label: t("roles.direct"), className: "border border-line bg-canvas text-muted" };
   }
-  return { label: "Transitiv", className: "border border-line bg-canvas text-muted" };
+  return { label: t("roles.transitive"), className: "border border-line bg-canvas text-muted" };
 }
 
 function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
-  const badge = roleBadge(data);
+  const t = useTranslations("infrastructure.packageTree");
+  const tSev = useTranslations("infrastructure.severityLabels");
+  const format = useFormatter();
+
+  const badge = roleBadge(data, t);
   const ownMax = data.ownSeverity.maxSeverity;
   const subtreeMax = data.subtreeSeverity.maxSeverity;
   const showRedRing = data.role === "focus" || ownMax === "CRITICAL";
@@ -105,6 +118,45 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
     : "";
   const stackedClass = data.hasChildren && !data.expanded ? "infra-pkg-card-stacked" : "";
 
+  const displayName =
+    data.kind === "group" && data.id === UNLINKED_GROUP_ID
+      ? t("unlinkedGroupName")
+      : data.role === "root" && !data.name
+      ? t("defaultRootName")
+      : data.name;
+
+  const computedSubtitle =
+    data.role === "root" && data.treeMode === "dependencies"
+      ? t("rootSubtitle", {
+          total: format.number(data.totalPackageCount ?? 0),
+          manifests: data.manifestCount ?? 0,
+          direct: data.directChildCount,
+        })
+      : data.role === "root" && data.treeMode === "dependents"
+      ? t("reverseRootSubtitle", {
+          focus: data.focusLabel ?? "",
+          total: data.originPathTotal ?? 0,
+          truncated: data.originPathTruncated ? "+" : "",
+        })
+      : data.kind === "group" && data.id === UNLINKED_GROUP_ID
+      ? t("unlinkedSubtitle", { count: data.directChildCount })
+      : data.role === "dependent_indirect" && data.viaName
+      ? t("reverseViaSubtitle", { via: data.viaName })
+      : data.subtitle;
+
+  const expandText = data.hasChildren
+    ? data.treeMode === "dependents"
+      ? data.expanded
+        ? t("expandLabelRevExpanded", {
+            singleRoot: String(Boolean(data.singleRootChild)),
+            count: data.directChildCount,
+          })
+        : t("expandLabelRevCollapsed", { count: data.descendantCount })
+      : data.expanded
+      ? String(data.directChildCount)
+      : t("expandLabelDep", { count: data.descendantCount })
+    : undefined;
+
   return (
     <article className={`infra-pkg-card ${cardTone(data)} ${ringClass} ${stackedClass}`}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
@@ -112,8 +164,8 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             {data.role === "root" && <Box size={14} className="shrink-0 text-brand-strong" aria-hidden="true" />}
-            <h3 title={data.name} className="truncate font-mono text-xs font-semibold">
-              {data.name}
+            <h3 title={displayName} className="truncate font-mono text-xs font-semibold">
+              {displayName}
             </h3>
             {data.version && data.role !== "root" && (
               <span className="shrink-0 font-mono text-[11px] text-muted" title={data.version}>
@@ -121,35 +173,33 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
               </span>
             )}
           </div>
-          {data.subtitle && data.role !== "root" && (
-            <p className="mt-0.5 truncate font-mono text-[11px] text-muted" title={data.subtitle}>
-              {data.subtitle}
+          {computedSubtitle && data.role !== "root" && (
+            <p className="mt-0.5 truncate font-mono text-[11px] text-muted" title={computedSubtitle}>
+              {computedSubtitle}
             </p>
           )}
         </div>
-        {badge && (
-          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-4 font-medium ${badge.className}`}>
-            {badge.label}
-          </span>
-        )}
+        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-4 font-medium ${badge.className}`}>
+          {badge.label}
+        </span>
       </div>
 
       {data.role === "root" && data.treeMode === "dependents" && (
         <div className="mt-2 grid gap-1">
           <span className="inline-flex w-fit rounded border border-line bg-white px-1.5 py-0.5 text-[10px] font-medium text-muted">
-            Betroffene Komponente
+            {t("affectedComponent")}
           </span>
-          {data.summaryText && (
-            <p className="line-clamp-2 text-[11px] leading-tight text-muted" title={data.summaryText}>
-              {data.summaryText}
+          {computedSubtitle && (
+            <p className="line-clamp-2 text-[11px] leading-tight text-muted" title={computedSubtitle}>
+              {computedSubtitle}
             </p>
           )}
         </div>
       )}
 
       {data.role === "root" && data.treeMode === "dependencies" && (
-        <p className="mt-2 truncate text-[11px] text-muted" title={data.subtitle}>
-          {data.subtitle}
+        <p className="mt-2 truncate text-[11px] text-muted" title={computedSubtitle}>
+          {computedSubtitle}
         </p>
       )}
 
@@ -160,29 +210,29 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${severityStyle[ownMax]}`}
             >
               {ownMax === "CRITICAL" && <ShieldAlert size={11} aria-hidden="true" />}
-              {severityLabels[ownMax]} ({data.ownSeverity.total} {data.ownSeverity.total === 1 ? "CVE" : "CVEs"})
+              {t("cveBadge", { severity: tSev(ownMax), count: data.ownSeverity.total })}
             </span>
           ) : data.subtreeSeverity.total > 0 && subtreeMax ? (
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${severityStyle[subtreeMax]}`}
             >
-              {formatSubtreeSeveritySummary(data.subtreeSeverity)}
+              {formatSubtreeSeveritySummary(data.subtreeSeverity, tSev)}
             </span>
           ) : (
-            <span className="text-[11px] text-muted">{data.scanned ? "Keine CVEs" : "Nicht gescannt"}</span>
+            <span className="text-[11px] text-muted">{data.scanned ? t("noCves") : t("notScanned")}</span>
           )}
           {data.isManifest && data.role !== "dependent_direct" && data.role !== "dependent_indirect" && (
-            <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-muted">Manifest</span>
+            <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-muted">{t("manifest")}</span>
           )}
         </div>
       )}
 
-      {data.hasChildren && data.expandLabel && (
+      {data.hasChildren && expandText && (
         <button
           type="button"
           className="infra-pkg-expand-pill nodrag nopan"
           aria-expanded={data.expanded}
-          aria-label={`${data.expanded ? "Zuklappen" : "Aufklappen"}: ${data.name}`}
+          aria-label={data.expanded ? t("collapseNode", { name: displayName }) : t("expandNode", { name: displayName })}
           data-testid={`tree-toggle-${data.id}`}
           onClick={event => {
             event.stopPropagation();
@@ -190,7 +240,7 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
           }}
         >
           {data.expanded ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
-          <span>{data.expandLabel.replace(/^[▾▸]\s*/, "")}</span>
+          <span>{expandText}</span>
         </button>
       )}
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
@@ -199,6 +249,12 @@ function PackageTreeCard({ data, selected }: NodeProps<PkgCardNode>) {
 }
 
 function PackageBatchCard({ data }: NodeProps<PkgBatchNode>) {
+  const t = useTranslations("infrastructure.packageTree");
+  const label =
+    data.treeMode === "dependents"
+      ? t("loadMoreRev", { count: data.remainingCount })
+      : t("loadMoreDep", { count: data.remainingCount });
+
   return (
     <div className="flex h-full w-full items-center justify-center">
       <Handle type="target" position={Position.Top} isConnectable={false} />
@@ -210,7 +266,7 @@ function PackageBatchCard({ data }: NodeProps<PkgBatchNode>) {
           data.onLoadMore(data.parentId);
         }}
       >
-        {data.name}
+        {label}
       </button>
     </div>
   );
@@ -236,6 +292,7 @@ function TreeViewportControls({
   onExpandCvePaths: () => void;
   onToggleReverseAll: () => void;
 }) {
+  const t = useTranslations("infrastructure.packageTree");
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const { zoom } = useViewport();
   const btnClass =
@@ -246,22 +303,22 @@ function TreeViewportControls({
       {treeMode === "dependencies" ? (
         <>
           <button type="button" className={btnClass} onClick={onCollapseAll}>
-            Alle zuklappen
+            {t("collapseAll")}
           </button>
           <button type="button" className={btnClass} disabled={!hasCves} onClick={onExpandCvePaths}>
-            Nur CVE-Pfade
+            {t("onlyCvePaths")}
           </button>
         </>
       ) : (
         <button type="button" className={btnClass} onClick={onToggleReverseAll}>
-          {allReverseExpanded ? "Alle zuklappen" : "Alle aufklappen"}
+          {allReverseExpanded ? t("collapseAll") : t("expandAll")}
         </button>
       )}
-      <div className="inline-flex items-center rounded-md border border-line bg-white text-xs" role="group" aria-label="Zoom-Steuerung">
+      <div className="inline-flex items-center rounded-md border border-line bg-white text-xs" role="group" aria-label={t("zoomAriaLabel")}>
         <button
           type="button"
           className="inline-flex h-8 w-8 items-center justify-center border-r border-line hover:bg-mint"
-          aria-label="Herauszoomen"
+          aria-label={t("zoomOut")}
           onClick={() => void zoomOut({ duration: 150 })}
         >
           <Minus size={13} aria-hidden="true" />
@@ -270,7 +327,7 @@ function TreeViewportControls({
         <button
           type="button"
           className="inline-flex h-8 w-8 items-center justify-center border-l border-line hover:bg-mint"
-          aria-label="Hineinzoomen"
+          aria-label={t("zoomIn")}
           onClick={() => void zoomIn({ duration: 150 })}
         >
           <Plus size={13} aria-hidden="true" />
@@ -282,7 +339,7 @@ function TreeViewportControls({
         onClick={() => void fitView({ ...fitOptions, duration: 200 })}
       >
         <Focus size={13} aria-hidden="true" />
-        Zentrieren
+        {t("fitView")}
       </button>
     </div>
   );
@@ -369,6 +426,7 @@ function PackageTreeMapInner({
   onToggleReverseAll,
   onExitFocus,
 }: PackageTreeMapProps) {
+  const t = useTranslations("infrastructure.packageTree");
   const useSmartRouting = positioned.length > 0 && positioned.length <= SMART_ROUTING_NODE_LIMIT;
 
   const flowNodes: TreeFlowNode[] = useMemo(
@@ -383,6 +441,7 @@ function PackageTreeMapInner({
               ...node,
               parentId: node.parentId ?? "",
               remainingCount: node.remainingCount ?? 0,
+              treeMode,
               onLoadMore,
             },
             style: { width: node.width, height: node.height },
@@ -393,6 +452,12 @@ function PackageTreeMapInner({
             zIndex: 2,
           };
         }
+        const ariaName =
+          node.kind === "group" && node.id === UNLINKED_GROUP_ID
+            ? t("unlinkedGroupName")
+            : node.role === "root" && !node.name
+            ? t("defaultRootName")
+            : node.name;
         return {
           id: node.id,
           type: "pkgCard" as const,
@@ -409,10 +474,10 @@ function PackageTreeMapInner({
           draggable: false,
           connectable: false,
           zIndex: 2,
-          ariaLabel: `${node.name}${node.version ? ` ${node.version}` : ""}`,
+          ariaLabel: `${ariaName}${node.version ? ` ${node.version}` : ""}`,
         };
       }),
-    [positioned, selectedId, scanned, treeMode, onToggleExpand, onLoadMore],
+    [positioned, selectedId, scanned, treeMode, onToggleExpand, onLoadMore, t],
   );
 
   const flowEdges: Edge[] = useMemo(
@@ -486,22 +551,25 @@ function PackageTreeMapInner({
       {treeMode === "dependents" && focusNode && (
         <div
           className="flex flex-wrap items-center gap-2 border-b border-line bg-red-50/60 px-4 py-2.5 text-sm"
-          aria-label="Fokus-Leiste"
+          aria-label={t("focusBarAriaLabel")}
         >
           <span className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-2.5 py-1 text-xs font-medium text-white">
             <GitFork size={13} aria-hidden="true" />
-            Wird benötigt von
+            {t("requiredBy")}
           </span>
-          <span className="text-xs text-muted">Fokus:</span>
+          <span className="text-xs text-muted">{t("focusLabel")}</span>
           <span className="rounded border border-line bg-white px-2 py-0.5 font-mono text-xs font-medium">
             {focusNode.name}
             {focusNode.version ? ` · ${focusNode.version}` : ""}
           </span>
           {originSummary && (
             <span className="rounded-md bg-mint px-2.5 py-0.5 text-xs font-medium text-brand-strong">
-              {originSummary.totalFound}
-              {originSummary.truncated ? "+" : ""} {originSummary.totalFound === 1 ? "Pfad" : "Pfade"} ·{" "}
-              {originSummary.directCallerCount} Aufrufer · Tiefe {originSummary.maxDepth}
+              {t("originSummary", {
+                total: originSummary.totalFound,
+                truncated: originSummary.truncated ? "+" : "",
+                callers: originSummary.directCallerCount,
+                depth: originSummary.maxDepth,
+              })}
             </span>
           )}
           <button
@@ -510,7 +578,7 @@ function PackageTreeMapInner({
             onClick={onExitFocus}
           >
             <X size={13} aria-hidden="true" />
-            Fokus beenden
+            {t("exitFocus")}
           </button>
         </div>
       )}
@@ -518,16 +586,16 @@ function PackageTreeMapInner({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-canvas/50 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-xs font-semibold tracking-wide text-muted uppercase">
-            {treeMode === "dependencies" ? "Paket-Abhängigkeitsbaum" : "Herkunftsbaum · Wird benötigt von"}
+            {treeMode === "dependencies" ? t("dependenciesTitle") : t("dependentsTitle")}
           </span>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
             <span className="inline-flex items-center gap-1.5">
               <span className="infra-pkg-key" aria-hidden="true" />
-              {treeMode === "dependencies" ? "Benötigt (Direkt)" : "Wird benötigt von"}
+              {treeMode === "dependencies" ? t("legendDirect") : t("legendRequiredBy")}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="infra-pkg-key infra-pkg-key-dashed" aria-hidden="true" />
-              {treeMode === "dependencies" ? "Transitiv" : "Eingeklappte Zweige"}
+              {treeMode === "dependencies" ? t("legendTransitive") : t("legendCollapsed")}
             </span>
           </div>
         </div>
@@ -542,11 +610,11 @@ function PackageTreeMapInner({
       </div>
 
       {positioned.length === 0 ? (
-        <p className="p-6 text-sm text-muted">Keine Pakete entsprechen den aktuellen Filtern.</p>
+        <p className="p-6 text-sm text-muted">{t("noFilterMatches")}</p>
       ) : (
         <div
           className="infra-pkg-tree-map"
-          aria-label={treeMode === "dependencies" ? "Paket-Abhängigkeitsbaum" : "Herkunftsbaum"}
+          aria-label={treeMode === "dependencies" ? t("dependenciesTitle") : t("dependentsTitle")}
         >
           {useSmartRouting ? <EdgeRouting obstacles={obstacles}>{flowCanvas}</EdgeRouting> : flowCanvas}
         </div>

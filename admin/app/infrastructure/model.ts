@@ -3,17 +3,12 @@ export type Relationship = "forwards_to" | "calls" | "depends_on";
 export type Impact = "required" | "redundant" | "unknown";
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
 export type ScanState = "queued" | "scanning" | "scanned" | "failed" | "interrupted";
+export type OutageReason = "hosted_service" | "depends_on_target" | "forwards_to" | "calls" | "calls_failed_target";
 
-export const nodeLabels = { group: "Gruppe", system: "System", service: "Dienst", project: "Softwareprojekt" };
-export const relationshipLabels = { forwards_to: "leitet weiter an", calls: "ruft auf", depends_on: "hängt ab von" };
-export const impactLabels = { required: "Aufrufpfad unterbrochen", redundant: "Redundant", unknown: "Unbekannt" };
-export const severityLabels: Record<Severity, string> = {
-  CRITICAL: "Kritisch", HIGH: "Hoch", MEDIUM: "Mittel", LOW: "Niedrig", UNKNOWN: "Unbekannt",
-};
+export const nodeKinds: readonly NodeKind[] = ["group", "system", "service", "project"];
+export const relationships: readonly Relationship[] = ["forwards_to", "calls", "depends_on"];
+export const impacts: readonly Impact[] = ["required", "redundant", "unknown"];
 export const severities: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"];
-export const scanLabels: Record<ScanState, string> = {
-  queued: "In Warteschlange", scanning: "Scan läuft", scanned: "Gescannt", failed: "Fehlgeschlagen", interrupted: "Unterbrochen",
-};
 
 export type InfraNode = {
   id: string; kind: NodeKind; parentId: string | null; name: string; environment: string | null;
@@ -77,15 +72,6 @@ export type AffectedPackageGroup = {
   hasFix: boolean;
 };
 
-export const componentRelationshipLabels: Record<ComponentRelationship, string> = {
-  root: "Wurzel",
-  direct: "Direkt",
-  transitive: "Transitiv",
-  linked: "Verknüpft",
-  unknown: "Beziehung unbekannt",
-  unassigned: "Nicht zugeordnet",
-};
-
 export const emptyInfrastructure: Infrastructure = { nodes: [], links: [], latest: [], imports: [] };
 
 export function isRuntimeNode(node: InfraNode) {
@@ -144,8 +130,8 @@ export function scanSummary(nodes: InfraNode[], scans: Map<string, LatestImport>
   };
 }
 
-type Step = { id: string; from: string; reason: string; impact: Impact; originOnly?: boolean; isolated?: boolean; hosted?: boolean };
-export type Affected = { id: string; from: string; depth: number; reason: string; possible: boolean };
+type Step = { id: string; from: string; reason: OutageReason; impact: Impact; originOnly?: boolean; isolated?: boolean; hosted?: boolean };
+export type Affected = { id: string; from: string; depth: number; reason: OutageReason; possible: boolean };
 
 export function outage(source: InfraNode, nodes: InfraNode[], links: InfraLink[]): Affected[] {
   const outgoing = new Map<string, Step[]>();
@@ -156,18 +142,18 @@ export function outage(source: InfraNode, nodes: InfraNode[], links: InfraLink[]
   }
   for (const node of nodes) {
     if (node.kind === "service" && node.parentId) {
-      add({ from: node.parentId, id: node.id, reason: "Dienst auf ausgefallenem System", impact: "required", originOnly: true, hosted: true });
+      add({ from: node.parentId, id: node.id, reason: "hosted_service", impact: "required", originOnly: true, hosted: true });
     }
   }
   for (const link of links) {
     const { sourceId, targetId, impact, relationship } = link;
     if (impact === "redundant") continue;
     if (relationship === "depends_on") {
-      add({ from: targetId, id: sourceId, reason: "Abhängigkeit vom Ziel", impact, isolated: true });
+      add({ from: targetId, id: sourceId, reason: "depends_on_target", impact, isolated: true });
     } else {
-      add({ from: sourceId, id: targetId, reason: relationshipLabels[relationship], impact });
+      add({ from: sourceId, id: targetId, reason: relationship, impact });
       if (relationship === "calls") {
-        add({ from: targetId, id: sourceId, reason: "Aufruf zum ausgefallenen Ziel", impact, originOnly: true });
+        add({ from: targetId, id: sourceId, reason: "calls_failed_target", impact, originOnly: true });
       }
     }
   }

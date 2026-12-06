@@ -1,11 +1,12 @@
 "use client";
 
+import { useFormatter, useTranslations } from "next-intl";
 import { useActionState, type ReactNode } from "react";
 import Link from "next/link";
 import { ShieldAlert } from "lucide-react";
 import { type ActionState } from "./actions";
 import {
-  type Cve, type ImportSummary, type InfraNode, type Severity, scanLabels, severityLabels, severities, uniqueCves,
+  type Cve, type ImportSummary, type InfraNode, type Severity, severities, uniqueCves,
 } from "./model";
 
 export type Tab = "overview" | "tree" | "import";
@@ -49,7 +50,7 @@ export function infraPath({
   if (component) params.set("component", component);
   if (display === "tree") params.set("display", "tree");
   if (display === "tree" && treeMode === "dependents") params.set("treeMode", "dependents");
-  return params.size ? `/infrastruktur?${params}` : "/infrastruktur";
+  return params.size ? `/infrastructure?${params}` : "/infrastructure";
 }
 
 export const severityStyle: Record<Severity, string> = {
@@ -61,9 +62,11 @@ export const severityStyle: Record<Severity, string> = {
 };
 
 export function SeverityBadge({ severity, count }: { severity: Severity; count?: number }) {
+  const t = useTranslations("infrastructure.severityLabels");
+  const label = t(severity);
   return <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-medium ${severityStyle[severity]}`}>
     {severity === "CRITICAL" && <ShieldAlert size={13} aria-hidden="true" />}
-    {count === undefined ? severityLabels[severity] : `${count} ${severityLabels[severity]}`}
+    {count === undefined ? label : `${count} ${label}`}
   </span>;
 }
 
@@ -74,16 +77,18 @@ export function CveBadges({ cves, scanned, showZero, hrefFor, linkClassName }: {
   hrefFor?: (severity: Severity) => string;
   linkClassName?: string;
 }) {
+  const tUi = useTranslations("infrastructure.ui");
+  const tSev = useTranslations("infrastructure.severityLabels");
   const counts = new Map<Severity, number>();
   for (const { severity } of uniqueCves(cves)) counts.set(severity, (counts.get(severity) ?? 0) + 1);
-  if (!counts.size && !showZero) return <span className="text-sm text-muted">{scanned ? "Keine CVEs gefunden" : "Nicht gescannt"}</span>;
+  if (!counts.size && !showZero) return <span className="text-sm text-muted">{scanned ? tUi("noCvesFound") : tUi("notScanned")}</span>;
   return <span className="flex flex-wrap gap-1.5">
     {severities.filter(severity => counts.has(severity) || (showZero && severity !== "UNKNOWN"))
       .map(severity => {
         const badge = <SeverityBadge severity={severity} count={counts.get(severity) ?? 0} />;
         if (!hrefFor) return <span key={severity}>{badge}</span>;
         return <Link key={severity} href={hrefFor(severity)} onClick={event => event.stopPropagation()}
-          title={`Schwachstellen (${severityLabels[severity]}) anzeigen`}
+          title={tUi("showSeverityTooltip", { severity: tSev(severity) })}
           className={`inline-flex rounded transition-shadow hover:ring-2 hover:ring-brand/50 ${linkClassName ?? ""}`}>
           {badge}
         </Link>;
@@ -92,23 +97,31 @@ export function CveBadges({ cves, scanned, showZero, hrefFor, linkClassName }: {
 }
 
 export function ScanBadge({ scan }: { scan?: ImportSummary }) {
+  const tScan = useTranslations("infrastructure.scanLabels");
+  const tUi = useTranslations("infrastructure.ui");
   const tone = scan?.state === "scanned" ? "bg-mint text-brand-strong"
     : scan?.state === "queued" ? "bg-amber-100 text-amber-950"
     : scan?.state === "scanning" ? "bg-indigo-100 text-indigo-900"
     : scan?.state === "failed" || scan?.state === "interrupted" ? "bg-red-100 text-red-900" : "bg-stone-100 text-muted";
   return <span className={`inline-block rounded-full px-2 py-1 text-xs font-medium ${tone}`}>
-    {scan ? scanLabels[scan.state] : "Nicht gescannt"}
+    {scan ? tScan(scan.state) : tUi("notScanned")}
   </span>;
 }
 
 export function ScanCoverage({ scanned, total }: { scanned: number; total: number }) {
-  if (!total) return <span className="text-sm text-muted">Keine Scan-Ziele</span>;
-  return <span className="text-sm text-muted">{scanned} von {total} {total === 1 ? "Ziel" : "Zielen"} gescannt</span>;
+  const tUi = useTranslations("infrastructure.ui");
+  if (!total) return <span className="text-sm text-muted">{tUi("noScanTargets")}</span>;
+  return <span className="text-sm text-muted">{tUi("scannedTargets", { scanned, total })}</span>;
 }
 
-const dateFormat = new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
-export function stamp(value: string | null) {
-  return value ? `${dateFormat.format(new Date(value))} UTC` : "—";
+export function useStamp() {
+  const format = useFormatter();
+  const tCommon = useTranslations("common");
+  return (value: string | null) => {
+    if (!value) return "—";
+    const timestamp = format.dateTime(new Date(value), { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
+    return tCommon("utcTimestamp", { timestamp });
+  };
 }
 
 export function ActionForm({ action, children, className, onReset }: {
@@ -129,8 +142,8 @@ export function Labeled({ name, children }: { name: string; children: ReactNode 
   return <label className="grid gap-1.5 text-sm font-medium">{name}{children}</label>;
 }
 
-export function nodePath(node: InfraNode, byId: Map<string, InfraNode>) {
+export function nodePath(node: InfraNode, byId: Map<string, InfraNode>, unassignedLabel = "Unassigned") {
   const parent = node.parentId ? byId.get(node.parentId) : undefined;
-  if (!parent) return node.kind === "service" ? `Nicht zugeordnet / ${node.name}` : node.name;
+  if (!parent) return node.kind === "service" ? `${unassignedLabel} / ${node.name}` : node.name;
   return `${parent.name} / ${node.name}`;
 }

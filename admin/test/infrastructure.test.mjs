@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   componentIndex, enrichImportFindings, filterScopeFindings, groupAffectedPackages,
   groupVulnerabilities, outage, purlEcosystem, scanSummary, uniqueCves, vulnerabilitySource,
-} from "../app/infrastruktur/model.ts";
+} from "../app/infrastructure/model.ts";
 
 const service = (id, parentId = "system") => ({ id, parentId, kind: "service", environment: null, name: id });
 const system = { id: "system", kind: "system", name: "System", parentId: "team", environment: "Produktion" };

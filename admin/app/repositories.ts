@@ -25,6 +25,6 @@ const formats: Record<string, string> = {
   Plain: "Plain",
 };
 
-export function formatName(format: string) {
-  return Object.hasOwn(formats, format) ? formats[format] : (format || "Unbekannt");
+export function formatName(format: string, unknownLabel = "Unknown") {
+  return Object.hasOwn(formats, format) ? formats[format] : (format || unknownLabel);
 }

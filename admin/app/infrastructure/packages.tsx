@@ -1,8 +1,9 @@
 "use client";
 
+import { useFormatter, useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
 import { ChevronRight, FileCode, Filter, GitFork, LocateFixed, Package, Search } from "lucide-react";
-import { componentIndex, type Finding, type ImportDetails, type Severity, severityLabels, severities } from "./model";
+import { componentIndex, severities, type ComponentRelationship, type Finding, type ImportDetails, type Severity } from "./model";
 import { PackageTreeMap } from "./package-tree-map";
 import {
   allReverseExpandableIds,
@@ -26,14 +27,15 @@ import {
   panel,
   ScanBadge,
   SeverityBadge,
-  stamp,
   textLink,
+  useStamp,
 } from "./ui";
 
 const PAGE_SIZE = 50;
 
 function FindingRows({ findings }: { findings: Finding[] }) {
-  if (!findings.length) return <p className="text-sm text-muted">Keine zugeordneten Befunde.</p>;
+  const t = useTranslations("infrastructure.packages");
+  if (!findings.length) return <p className="text-sm text-muted">{t("noAssignedFindings")}</p>;
   return (
     <ul className="divide-y divide-line">
       {findings.map((item, index) => (
@@ -50,7 +52,7 @@ function FindingRows({ findings }: { findings: Finding[] }) {
           {item.title && <span className="text-sm">{item.title}</span>}
           {item.fixedVersion && (
             <span className="break-all text-sm">
-              Fix-Version <span className="font-mono">{item.fixedVersion}</span>
+              {t("fixedVersionLabel")} <span className="font-mono">{item.fixedVersion}</span>
             </span>
           )}
         </li>
@@ -84,6 +86,13 @@ export function PackageWorkspace({
   initialDisplay?: PackageDisplay;
   initialTreeMode?: PackageTreeMode;
 }) {
+  const t = useTranslations("infrastructure.packages");
+  const tSev = useTranslations("infrastructure.severityLabels");
+  const tCompRel = useTranslations("infrastructure.componentRelationshipLabels");
+  const tCommon = useTranslations("common");
+  const format = useFormatter();
+  const stamp = useStamp();
+
   const { inventory, findings } = details;
   const index = useMemo(() => componentIndex(inventory), [inventory]);
   const prepared = useMemo(
@@ -350,12 +359,12 @@ export function PackageWorkspace({
     <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(260px,320px)]">
       <div className={panel}>
         <div className="border-b border-line px-4 pt-3">
-          <div className="flex flex-wrap gap-4" aria-label="SBOM-Details">
+          <div className="flex flex-wrap gap-4" aria-label={t("sbomDetailsAriaLabel")}>
             {(
               [
-                ["packages", `Pakete (${details.packageCount})`],
-                ["files", `Dateien (${paths.length})`],
-                ["findings", `Befunde (${findings.length})`],
+                ["packages", t("tabPackages", { count: format.number(details.packageCount) })],
+                ["files", t("tabFiles", { count: format.number(paths.length) })],
+                ["findings", t("tabFindings", { count: format.number(findings.length) })],
               ] as const
             ).map(([id, name]) => (
               <button
@@ -374,7 +383,7 @@ export function PackageWorkspace({
         </div>
 
         <div className="flex flex-wrap items-end gap-3 border-b border-line p-4">
-          <Labeled name={tab === "files" ? "Datei suchen" : tab === "findings" ? "Befund suchen" : "Paket suchen"}>
+          <Labeled name={tab === "files" ? t("searchFiles") : tab === "findings" ? t("searchFindings") : t("searchPackages")}>
             <span className="relative">
               <Search size={16} className="absolute left-3 top-3 text-muted" aria-hidden="true" />
               <input
@@ -389,7 +398,7 @@ export function PackageWorkspace({
             </span>
           </Labeled>
           {tab !== "files" && (
-            <Labeled name="Schweregrad">
+            <Labeled name={t("severity")}>
               <select
                 className={field}
                 value={severity}
@@ -398,10 +407,10 @@ export function PackageWorkspace({
                   setPage(0);
                 }}
               >
-                <option value="">Alle Schweregrade</option>
+                <option value="">{t("allSeverities")}</option>
                 {severities.map(level => (
                   <option key={level} value={level}>
-                    {severityLabels[level]}
+                    {tSev(level)}
                   </option>
                 ))}
               </select>
@@ -423,17 +432,17 @@ export function PackageWorkspace({
                 }`}
               >
                 <Filter size={15} aria-hidden="true" />
-                Nur mit CVEs
+                {t("onlyWithCves")}
               </button>
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                <div className={segmentedGroup} role="group" aria-label="Darstellungsmodus">
+                <div className={segmentedGroup} role="group" aria-label={t("displayModeAriaLabel")}>
                   <button
                     type="button"
                     aria-pressed={display === "table"}
                     onClick={() => switchDisplay("table")}
                     className={segmentedBtn(display === "table")}
                   >
-                    Tabelle
+                    {t("table")}
                   </button>
                   <button
                     type="button"
@@ -441,18 +450,18 @@ export function PackageWorkspace({
                     onClick={() => switchDisplay("tree")}
                     className={segmentedBtn(display === "tree")}
                   >
-                    Baum
+                    {t("tree")}
                   </button>
                 </div>
                 {display === "tree" && (
-                  <div className={segmentedGroup} role="group" aria-label="Baumrichtung">
+                  <div className={segmentedGroup} role="group" aria-label={t("treeDirectionAriaLabel")}>
                     <button
                       type="button"
                       aria-pressed={treeMode === "dependencies"}
                       onClick={() => switchTreeMode("dependencies")}
                       className={segmentedBtn(treeMode === "dependencies")}
                     >
-                      Abhängigkeiten
+                      {t("dependencies")}
                     </button>
                     <button
                       type="button"
@@ -460,7 +469,7 @@ export function PackageWorkspace({
                       onClick={() => switchTreeMode("dependents")}
                       className={segmentedBtn(treeMode === "dependents")}
                     >
-                      Wird benötigt von
+                      {t("dependents")}
                     </button>
                   </div>
                 )}
@@ -474,25 +483,25 @@ export function PackageWorkspace({
             <table className="w-full min-w-[400px] text-left text-sm">
               <thead className="bg-canvas text-muted">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Komponente</th>
-                  <th className="px-3 py-3 font-medium">Version</th>
-                  <th className="px-3 py-3 font-medium">Beziehung</th>
-                  <th className="px-3 py-3 font-medium">CVEs</th>
+                  <th className="px-4 py-3 font-medium">{t("colComponent")}</th>
+                  <th className="px-3 py-3 font-medium">{t("colVersion")}</th>
+                  <th className="px-3 py-3 font-medium">{t("colRelationship")}</th>
+                  <th className="px-3 py-3 font-medium">{t("colCves")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {packages.slice(start, start + PAGE_SIZE).map(item => {
                   const depth = index.depth.get(item.id);
-                  const relationship =
+                  const relationship: ComponentRelationship =
                     depth === 0
-                      ? "Wurzel"
+                      ? "root"
                       : depth === 1
-                      ? "Direkt"
+                      ? "direct"
                       : depth !== undefined
-                      ? "Transitiv"
+                      ? "transitive"
                       : index.incoming.has(item.id) || index.outgoing.has(item.id)
-                      ? "Verknüpft"
-                      : "Beziehung unbekannt";
+                      ? "linked"
+                      : "unknown";
                   return (
                     <tr key={item.id} className={selected?.id === item.id ? "bg-mint" : ""}>
                       <td className="px-4 py-3">
@@ -509,7 +518,7 @@ export function PackageWorkspace({
                         </button>
                       </td>
                       <td className="px-3 py-3 font-mono">{item.version || "—"}</td>
-                      <td className="px-3 py-3">{relationship}</td>
+                      <td className="px-3 py-3">{tCompRel(relationship)}</td>
                       <td className="px-3 py-3">
                         <CveBadges cves={byComponent.get(item.id) ?? []} scanned={details.state === "scanned" ? 1 : 0} />
                       </td>
@@ -574,7 +583,7 @@ export function PackageWorkspace({
                         </button>
                       ))}
                     </div>
-                    <span className="text-xs text-muted">CVEs der zugeordneten Pakete</span>
+                    <span className="text-xs text-muted">{t("cvesOfAssignedPackages")}</span>
                     <CveBadges
                       cves={[...ids].flatMap(id => byComponent.get(id) ?? [])}
                       scanned={details.state === "scanned" ? 1 : 0}
@@ -591,7 +600,7 @@ export function PackageWorkspace({
             <FindingRows findings={filteredFindings.slice(start, start + PAGE_SIZE)} />
             {filteredFindings.some(item => !item.componentId) && (
               <p className="py-3 text-sm text-muted">
-                Befunde ohne eindeutige Paketzuordnung bleiben in dieser Liste sichtbar.
+                {t("unassignedFindingsHint")}
               </p>
             )}
           </div>
@@ -600,21 +609,25 @@ export function PackageWorkspace({
         {(tab !== "packages" || display === "table") && !length && (
           <p className="p-5 text-sm text-muted">
             {tab === "files" && !paths.length
-              ? "Dieses SBOM enthält keine Dateipfade."
+              ? t("noPathsInSbom")
               : tab === "findings" && pending
-              ? "Trivy scannt das SBOM."
-              : "Keine Treffer."}
+              ? t("trivyScanning")
+              : tCommon("noneFound")}
           </p>
         )}
 
         {(tab !== "packages" || display === "table") && last > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4 text-sm">
             <span>
-              {start + 1}–{Math.min(start + PAGE_SIZE, length)} von {length}
+              {tCommon("rangeOf", {
+                start: format.number(start + 1),
+                end: format.number(Math.min(start + PAGE_SIZE, length)),
+                total: format.number(length),
+              })}
             </span>
             <div className="flex gap-2">
               <button type="button" className={button} disabled={!activePage} onClick={() => setPage(activePage - 1)}>
-                Zurück
+                {tCommon("previous")}
               </button>
               <button
                 type="button"
@@ -622,18 +635,18 @@ export function PackageWorkspace({
                 disabled={activePage >= last}
                 onClick={() => setPage(activePage + 1)}
               >
-                Weiter
+                {tCommon("next")}
               </button>
             </div>
           </div>
         )}
       </div>
 
-      <aside className={`${panel} min-w-0 p-4`} aria-label="Paket-Inspektor">
+      <aside className={`${panel} min-w-0 p-4`} aria-label={t("inspectorAriaLabel")}>
         <div className="flex flex-wrap items-center gap-2">
           <Package size={18} className="text-brand-strong" aria-hidden="true" />
           <h3 className="break-all font-semibold">
-            {tab === "packages" && selected ? selected.name : "SBOM-Details"}
+            {tab === "packages" && selected ? selected.name : t("sbomDetailsTitle")}
           </h3>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -652,8 +665,10 @@ export function PackageWorkspace({
             {display === "tree" && treeMode === "dependents" && treeGraph.originSummary ? (
               <div className="grid gap-2">
                 <h4 className="text-sm font-semibold">
-                  Herkunftspfade ({treeGraph.originSummary.totalFound}
-                  {treeGraph.originSummary.truncated ? "+" : ""})
+                  {t("originPaths", {
+                    count: treeGraph.originSummary.totalFound,
+                    truncated: treeGraph.originSummary.truncated ? "+" : "",
+                  })}
                 </h4>
                 {treeGraph.originSummary.paths.length > 0 ? (
                   <ul className="grid max-h-60 gap-2 overflow-y-auto">
@@ -667,11 +682,11 @@ export function PackageWorkspace({
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-xs text-muted">Keine übergeordneten Aufrufer im SBOM verzeichnet.</p>
+                  <p className="text-xs text-muted">{t("noCallersInSbom")}</p>
                 )}
                 {treeGraph.originSummary.truncated && (
                   <p className="text-xs text-muted">
-                    Es werden die ersten {treeGraph.originSummary.paths.length} Pfade angezeigt.
+                    {t("showingFirstPaths", { count: treeGraph.originSummary.paths.length })}
                   </p>
                 )}
                 {effectiveFocusId && (
@@ -681,7 +696,7 @@ export function PackageWorkspace({
                     onClick={() => locateInDependencyTree(effectiveFocusId)}
                   >
                     <LocateFixed size={15} aria-hidden="true" />
-                    Im Gesamtbaum lokalisieren
+                    {t("locateInTree")}
                   </button>
                 )}
               </div>
@@ -689,7 +704,7 @@ export function PackageWorkspace({
               <>
                 {index.outgoing.get(selected.id)?.length ? (
                   <div>
-                    <h4 className="mb-1 text-sm font-semibold">Benötigt</h4>
+                    <h4 className="mb-1 text-sm font-semibold">{t("requires")}</h4>
                     <ul className="max-h-44 overflow-y-auto text-sm">
                       {index.outgoing.get(selected.id)!.map(id => (
                         <li key={id}>
@@ -708,7 +723,7 @@ export function PackageWorkspace({
 
                 {index.incoming.get(selected.id)?.length ? (
                   <div className="grid gap-2">
-                    <h4 className="text-sm font-semibold">Wird benötigt von</h4>
+                    <h4 className="text-sm font-semibold">{t("requiredBy")}</h4>
                     <ul className="max-h-44 overflow-y-auto text-sm">
                       {index.incoming.get(selected.id)!.map(id => (
                         <li key={id}>
@@ -728,7 +743,7 @@ export function PackageWorkspace({
                       onClick={() => openDependentsForPackage(selected.id)}
                     >
                       <GitFork size={15} aria-hidden="true" />
-                      „Wird benötigt von“ im Baum zeigen
+                      {t("showRequiredByTree")}
                     </button>
                   </div>
                 ) : null}
@@ -737,7 +752,7 @@ export function PackageWorkspace({
 
             {selected.paths.length > 0 && (
               <div>
-                <h4 className="mb-1 text-sm font-semibold">Dateinachweise</h4>
+                <h4 className="mb-1 text-sm font-semibold">{t("fileEvidence")}</h4>
                 <ul className="max-h-44 overflow-y-auto">
                   {selected.paths.map(path => (
                     <li key={path} className="break-all font-mono text-xs">
@@ -750,17 +765,17 @@ export function PackageWorkspace({
 
             <div>
               <div className="mb-1 flex items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold">Trivy-Befunde</h4>
+                <h4 className="text-sm font-semibold">{t("trivyFindings")}</h4>
                 {inspectorFindings.length > 0 && (
                   <span className="text-xs text-muted">
-                    {inspectorFindings.length} {inspectorFindings.length === 1 ? "Befund" : "Befunde"}
+                    {t("findingCount", { count: inspectorFindings.length })}
                   </span>
                 )}
               </div>
               {details.state === "scanned" ? (
                 <FindingRows findings={inspectorFindings} />
               ) : (
-                <p className="text-sm text-muted">Kein abgeschlossener Scan.</p>
+                <p className="text-sm text-muted">{t("noCompletedScan")}</p>
               )}
             </div>
           </div>

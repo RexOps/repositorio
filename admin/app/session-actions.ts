@@ -1,6 +1,7 @@
 "use server";
 
 import { cookies } from "next/headers";
+import { getTranslations } from "next-intl/server";
 import { requestAdmin, sessionCookie, sessionPattern, sessionToken } from "./admin-api";
 
 type FormState = { error?: string };
@@ -16,11 +17,12 @@ function cookieOptions(maxAge: number) {
 }
 
 export async function login(_previous: FormState, form: FormData): Promise<FormState> {
+  const t = await getTranslations("auth.errors");
   const username = form.get("username");
   const password = form.get("password");
   if (typeof username !== "string" || typeof password !== "string" ||
       !username.trim() || username.length > 64 || !password || password.length > 256) {
-    return { error: "Bitte gib Benutzernamen und Passwort ein." };
+    return { error: t("missingCredentials") };
   }
 
   try {
@@ -30,7 +32,7 @@ export async function login(_previous: FormState, form: FormData): Promise<FormS
       body: JSON.stringify({ username: username.trim(), password }),
     });
     if (response.status === 401) {
-      return { error: "Anmeldung fehlgeschlagen. Prüfe deine Zugangsdaten oder versuche es später erneut." };
+      return { error: t("invalidCredentials") };
     }
 
     if (response.status !== 201) throw new Error("Session could not be created");
@@ -43,11 +45,12 @@ export async function login(_previous: FormState, form: FormData): Promise<FormS
     (await cookies()).set(sessionCookie, token, cookieOptions(expiresIn));
     return {};
   } catch {
-    return { error: "Die Anmeldung ist gerade nicht verfügbar." };
+    return { error: t("loginUnavailable") };
   }
 }
 
 export async function logout(): Promise<FormState> {
+  const t = await getTranslations("auth.errors");
   try {
     const token = await sessionToken();
     if (token) {
@@ -58,6 +61,6 @@ export async function logout(): Promise<FormState> {
     (await cookies()).set(sessionCookie, "", cookieOptions(0));
     return {};
   } catch {
-    return { error: "Die Abmeldung ist gerade nicht verfügbar. Bitte versuche es erneut." };
+    return { error: t("logoutUnavailable") };
   }
 }

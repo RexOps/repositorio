@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getTranslations } from "next-intl/server";
 import { requestAdmin, sessionToken, type AdminEndpoint } from "../admin-api";
 
 export type TokenScope = "infrastructure" | "admin";
@@ -30,8 +31,11 @@ const root = "/tokens";
 const idPattern = /^[1-9][0-9]{0,18}$/;
 
 export async function createApiToken(_: TokenActionState, fields: FormData): Promise<TokenActionState> {
+  const tAuth = await getTranslations("auth.errors");
+  const t = await getTranslations("tokens.actions");
+
   const session = await sessionToken();
-  if (!session) return { error: "Bitte melde dich erneut an." };
+  if (!session) return { error: tAuth("reauthenticate") };
 
   const name = typeof fields.get("name") === "string" ? (fields.get("name") as string).trim() : "";
   const scope = fields.get("scope") === "admin" ? "admin" : "infrastructure";
@@ -39,10 +43,10 @@ export async function createApiToken(_: TokenActionState, fields: FormData): Pro
   const days = Number.parseInt(rawDays, 10);
 
   if (!name || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) {
-    return { error: "Gib einen Token-Namen mit 1 bis 120 Zeichen ein." };
+    return { error: t("invalidName") };
   }
   if (!Number.isInteger(days) || days < 1 || days > 365) {
-    return { error: "Die Gültigkeit muss zwischen 1 und 365 Tagen liegen." };
+    return { error: t("invalidDays") };
   }
 
   try {
@@ -52,41 +56,44 @@ export async function createApiToken(_: TokenActionState, fields: FormData): Pro
       body: JSON.stringify({ name, scope, expiresInDays: days }),
     }, session);
 
-    if (response.status === 401) return { error: "Deine Anmeldung ist abgelaufen." };
+    if (response.status === 401) return { error: tAuth("sessionExpired") };
     const data = await response.json();
     if (!response.ok) {
-      return { error: typeof data?.error === "string" ? data.error : "Der API-Token konnte nicht erstellt werden." };
+      return { error: typeof data?.error === "string" ? data.error : t("createFailed") };
     }
     revalidatePath(root);
     return {
-      notice: `API-Token „${data.name}“ erstellt.`,
+      notice: t("created", { name: String(data.name) }),
       createdToken: data as CreatedApiToken,
     };
   } catch {
-    return { error: "Die Token-Verwaltung ist gerade nicht erreichbar." };
+    return { error: t("unavailable") };
   }
 }
 
 export async function revokeApiToken(_: TokenActionState, fields: FormData): Promise<TokenActionState> {
+  const tAuth = await getTranslations("auth.errors");
+  const t = await getTranslations("tokens.actions");
+
   const session = await sessionToken();
-  if (!session) return { error: "Bitte melde dich erneut an." };
+  if (!session) return { error: tAuth("reauthenticate") };
 
   const id = fields.get("id");
   if (typeof id !== "string" || !idPattern.test(id)) {
-    return { error: "Ungültige Token-ID." };
+    return { error: t("invalidId") };
   }
 
   const endpoint: AdminEndpoint = `/tokens/${id}`;
   try {
     const response = await requestAdmin(endpoint, { method: "DELETE" }, session);
-    if (response.status === 401) return { error: "Deine Anmeldung ist abgelaufen." };
+    if (response.status === 401) return { error: tAuth("sessionExpired") };
     if (!response.ok) {
       const data = await response.json();
-      return { error: typeof data?.error === "string" ? data.error : "Der API-Token konnte nicht widerrufen werden." };
+      return { error: typeof data?.error === "string" ? data.error : t("revokeFailed") };
     }
     revalidatePath(root);
-    return { notice: "API-Token widerrufen." };
+    return { notice: t("revoked") };
   } catch {
-    return { error: "Die Token-Verwaltung ist gerade nicht erreichbar." };
+    return { error: t("unavailable") };
   }
 }

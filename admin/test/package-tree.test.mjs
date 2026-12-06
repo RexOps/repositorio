@@ -16,7 +16,7 @@ import {
   TREE_BATCH_SIZE,
   UNLINKED_GROUP_ID,
   VIRTUAL_ROOT_ID,
-} from "../app/infrastruktur/package-tree-model.ts";
+} from "../app/infrastructure/package-tree-model.ts";
 
 const pkg = (id, name = id, version = "1.0.0", extra = {}) => ({
   id,

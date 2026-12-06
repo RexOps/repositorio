@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { adminOrigin, requestAdmin, sessionToken } from "../admin-api";
 import { AdminFrame } from "../frame";
 import { LoginForm } from "../login-form";
@@ -6,7 +8,11 @@ import type { ApiTokenRecord } from "./actions";
 import { TokensView } from "./view";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "API-Tokens · Repositorio" };
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("metadata");
+  return { title: t("sections.tokens") };
+}
 
 const demoTokens: ApiTokenRecord[] = [
   {
@@ -42,9 +48,10 @@ export default async function TokensPage() {
     if (!response.ok) throw new Error("Unsuccessful tokens request");
     data = await response.json();
   } catch {
+    const t = await getTranslations("tokens.errors");
     return (
       <AdminFrame section="tokens">
-        <ViewError message="Die API-Tokens konnten nicht geladen werden. Prüfe, ob die Datenbank mit --db-init aktualisiert wurde." />
+        <ViewError message={t("loadFailed")} />
       </AdminFrame>
     );
   }

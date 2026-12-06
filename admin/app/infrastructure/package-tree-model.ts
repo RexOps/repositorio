@@ -94,9 +94,13 @@ export type VisibleTreeNode = {
   expanded: boolean;
   hasChildren: boolean;
   isCollapsedBranch?: boolean;
-  expandLabel?: string;
+  singleRootChild?: boolean;
+  totalPackageCount?: number;
+  manifestCount?: number;
+  focusLabel?: string;
+  originPathTotal?: number;
+  originPathTruncated?: boolean;
   viaName?: string;
-  summaryText?: string;
   parentId?: string;
   remainingCount?: number;
   matchedFilter?: boolean;
@@ -233,7 +237,7 @@ export function preparePackageTree(
   const nodes = new Map<string, PreparedTreeNode>();
 
   if (useVirtualRoot) {
-    const label = options?.rootName?.trim() || options?.artifact?.trim() || options?.filename?.trim() || "Projekt";
+    const label = options?.rootName?.trim() || options?.artifact?.trim() || options?.filename?.trim() || "";
     nodes.set(VIRTUAL_ROOT_ID, {
       id: VIRTUAL_ROOT_ID,
       kind: "root",
@@ -352,7 +356,7 @@ export function preparePackageTree(
       nodes.set(UNLINKED_GROUP_ID, {
         id: UNLINKED_GROUP_ID,
         kind: "group",
-        name: "Ohne Abhängigkeitszuordnung",
+        name: "",
         version: "",
         purl: "",
         paths: [],
@@ -590,19 +594,9 @@ export function buildDependencyTree(
         : "transitive";
 
     const subtitle =
-      role === "root"
-        ? `${prepared.totalPackageCount.toLocaleString("de-DE")} Pakete · ${
-            prepared.manifestCount > 0 ? `${prepared.manifestCount} Manifeste` : `${prep.directChildCount} direkte`
-          }`
-        : prep.kind === "group"
-        ? `${prep.directChildCount} Pakete ohne Pfad zum Root`
+      role === "root" || prep.kind === "group"
+        ? ""
         : formatManifestSubtitle(prep.component);
-
-    const expandLabel = hasChildren
-      ? expanded
-        ? `▾ ${eligibleChildren.length}`
-        : `▸ + ${descendantCount} ${descendantCount === 1 ? "Paket" : "Pakete"}`
-      : undefined;
 
     visibleNodes.push({
       id: prep.id,
@@ -622,7 +616,8 @@ export function buildDependencyTree(
       expanded,
       hasChildren,
       isCollapsedBranch: hasChildren && !expanded,
-      expandLabel,
+      totalPackageCount: role === "root" ? prepared.totalPackageCount : undefined,
+      manifestCount: role === "root" ? prepared.manifestCount : undefined,
       matchedFilter: matchedIds.has(prep.id),
       onCvePath: prep.subtreeSeverity.total > 0,
     });
@@ -672,7 +667,7 @@ export function buildDependencyTree(
         kind: "batch",
         role: "batch",
         depth: prep.depth + 1,
-        name: `+ ${remainingCount} weitere Pakete anzeigen`,
+        name: "",
         version: "",
         purl: "",
         subtitle: "",
@@ -938,26 +933,9 @@ export function buildDependentsTree(
     const viaId = via.get(nodeId);
     const viaName = viaId ? (prepared.nodes.get(viaId)?.name ?? prepared.componentsById.get(viaId)?.name ?? viaId) : undefined;
 
-    let expandLabel: string | undefined;
-    if (hasChildren) {
-      if (expanded) {
-        expandLabel =
-          childList.length === 1 && childList[0] === prepared.rootId
-            ? "▾ 1 Root"
-            : `▾ ${childList.length} Aufrufer`;
-      } else {
-        expandLabel =
-          descendantCount > 1
-            ? `▸ + ${descendantCount} weitere Aufrufer`
-            : "▸ + 1 Aufrufer";
-      }
-    }
-
     const subtitle =
-      role === "root"
-        ? `Enthält ${focusLabel} über ${summary.totalFound}${summary.truncated ? "+" : ""} ${summary.totalFound === 1 ? "Pfad" : "Pfade"}`
-        : role === "dependent_indirect" && viaName
-        ? `Aufrufpfad über ${viaName}`
+      role === "root" || (role === "dependent_indirect" && viaName)
+        ? ""
         : formatManifestSubtitle(comp);
 
     return {
@@ -978,9 +956,11 @@ export function buildDependentsTree(
       expanded,
       hasChildren,
       isCollapsedBranch: hasChildren && !expanded,
-      expandLabel,
+      singleRootChild: childList.length === 1 && childList[0] === prepared.rootId,
+      focusLabel: role === "root" ? focusLabel : undefined,
+      originPathTotal: role === "root" ? summary.totalFound : undefined,
+      originPathTruncated: role === "root" ? summary.truncated : undefined,
       viaName,
-      summaryText: role === "root" ? subtitle : undefined,
       matchedFilter: filterActive && prep ? nodeMatchesFilters(prep, filters) : false,
       onCvePath: ownSeverity.total > 0,
     };
@@ -1029,7 +1009,7 @@ export function buildDependentsTree(
         kind: "batch",
         role: "batch",
         depth: node.depth + 1,
-        name: `+ ${remainingCount} weitere Aufrufer anzeigen`,
+        name: "",
         version: "",
         purl: "",
         subtitle: "",
@@ -1053,7 +1033,6 @@ export function buildDependentsTree(
     }
   }
 
-  // Keep focus summary aligned even if focusPrep was synthesized/present.
   void focusPrep;
   return {
     nodes: [...visibleMap.values()],

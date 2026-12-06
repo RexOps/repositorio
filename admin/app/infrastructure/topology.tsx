@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,7 +13,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { savePosition } from "./actions";
 import {
-  hierarchy, isRuntimeNode, nodeLabels, relationshipLabels, scanSummary,
+  hierarchy, isRuntimeNode, scanSummary,
   type InfraLink, type InfraNode, type Infrastructure,
 } from "./model";
 import { CveBadges, infraPath } from "./ui";
@@ -43,11 +44,12 @@ export function nodeDestination(node: InfraNode) {
 }
 
 function ServiceCard({ data }: NodeProps<Card>) {
+  const t = useTranslations("infrastructure.topology");
   const { node, subtitle, summary, external, canConnect, scope } = data;
   const Icon = icons[node.kind];
   const severe = summary.cves.some(cve => cve.severity === "CRITICAL");
   const high = summary.cves.some(cve => cve.severity === "HIGH");
-  const action = node.kind === "group" ? "Gruppe öffnen" : node.kind === "system" ? "Dienste öffnen" : "Pakete öffnen";
+  const action = node.kind === "group" ? t("openGroup") : node.kind === "system" ? t("openServices") : t("openPackages");
   return <article className={`infra-map-card ${external ? "infra-map-external" : ""}`}>
     <div className="flex items-start gap-2.5">
       <span className="rounded-md bg-mint p-2 text-brand-strong"><Icon size={16} aria-hidden="true" /></span>
@@ -65,9 +67,9 @@ function ServiceCard({ data }: NodeProps<Card>) {
     </Link>}
     {(node.kind === "group" || isRuntimeNode(node)) && routingPorts.map(side => <span key={side}>
       <Handle id={portId("in", side)} type="target" position={side} className="infra-map-port"
-        isConnectable={canConnect && side === Position.Top} title={side === Position.Top ? `Eingang von ${node.name}` : undefined} />
+        isConnectable={canConnect && side === Position.Top} title={side === Position.Top ? t("inputPort", { name: node.name }) : undefined} />
       <Handle id={portId("out", side)} type="source" position={side} className="infra-map-port"
-        isConnectable={canConnect && side === Position.Bottom} title={side === Position.Bottom ? `Ausgang von ${node.name}` : undefined} />
+        isConnectable={canConnect && side === Position.Bottom} title={side === Position.Bottom ? t("outputPort", { name: node.name }) : undefined} />
     </span>)}
   </article>;
 }
@@ -88,8 +90,23 @@ function FitPinnedNodes({ visiblePins }: { visiblePins: string }) {
   return null;
 }
 
-function layoutCards(candidates: InfraNode[], visible: InfraNode[], scope: InfraNode | undefined, tree: Tree,
-  links: InfraLink[], scans: Scans, editable: boolean, pinnedIds: string[]) {
+type TopologyTranslator = ReturnType<typeof useTranslations<"infrastructure.topology">>;
+type NodeLabelTranslator = ReturnType<typeof useTranslations<"infrastructure.nodeLabels">>;
+type RelTranslator = ReturnType<typeof useTranslations<"infrastructure.relationshipLabels">>;
+
+function layoutCards(
+  candidates: InfraNode[],
+  visible: InfraNode[],
+  scope: InfraNode | undefined,
+  tree: Tree,
+  links: InfraLink[],
+  scans: Scans,
+  editable: boolean,
+  pinnedIds: string[],
+  tTopology: TopologyTranslator,
+  tNode: NodeLabelTranslator,
+  tRel: RelTranslator,
+) {
   const local = new Map(visible.map(node => [node.id, node]));
   const localIds = new Set(candidates.map(node => node.id));
   if (scope && scope.kind !== "group") local.set(scope.id, scope);
@@ -124,11 +141,12 @@ function layoutCards(candidates: InfraNode[], visible: InfraNode[], scope: Infra
     if (!local.has(projectedSource.id)) external.set(projectedSource.id, projectedSource);
     if (!local.has(projectedTarget.id)) external.set(projectedTarget.id, projectedTarget);
     const color = colors[link.relationship];
+    const relLabel = tRel(link.relationship);
     arrows.push({
       id: link.id, source: projectedSource.id, target: projectedTarget.id, type: "routed",
       sourceHandle: "out", targetHandle: "in", data: { link },
-      label: relationshipLabels[link.relationship],
-      ariaLabel: `${source.name} ${relationshipLabels[link.relationship]} ${target.name}`,
+      label: relLabel,
+      ariaLabel: `${source.name} ${relLabel} ${target.name}`,
       markerEnd: { type: MarkerType.ArrowClosed, color },
       style: { stroke: color, strokeWidth: 2, strokeDasharray: link.impact === "redundant" ? "5 4" : undefined },
       reconnectable: editable && source.id === projectedSource.id && target.id === projectedTarget.id,
@@ -163,16 +181,19 @@ function layoutCards(candidates: InfraNode[], visible: InfraNode[], scope: Infra
     const movable = !isExternal && !isScope;
     const children = tree.children.get(node.id) ?? [];
     const parent = tree.byId.get(node.parentId ?? "");
-    const subtitle = isExternal ? parent?.name ?? "Außerhalb dieser Ebene" :
-      node.kind === "system" ? `${children.length} ${children.length === 1 ? "Dienst" : "Dienste"}` :
-      node.kind === "group" ? `${children.filter(child => child.kind === "system").length} Systeme · ${children.filter(child => child.kind === "project").length} Projekte` :
-      node.kind === "service" && !parent ? "Dienst · Nicht zugeordnet" : nodeLabels[node.kind];
+    const subtitle = isExternal ? parent?.name ?? tTopology("outsideLevel") :
+      node.kind === "system" ? tTopology("serviceCount", { count: children.length }) :
+      node.kind === "group" ? tTopology("groupCounts", {
+        systems: children.filter(child => child.kind === "system").length,
+        projects: children.filter(child => child.kind === "project").length,
+      }) :
+      node.kind === "service" && !parent ? tTopology("unassignedService") : tNode(node.kind);
     return {
       id: node.id, type: "serviceCard", position: movable && node.positionX != null && node.positionY != null
         ? { x: node.positionX, y: node.positionY } : fallback,
       style: { width: cardWidth },
       draggable: editable && movable, connectable: editable && isRuntimeNode(node),
-      ariaLabel: `${nodeLabels[node.kind]} ${node.name}`,
+      ariaLabel: `${tNode(node.kind)} ${node.name}`,
       data: { node, subtitle, summary: scanSummary([node, ...tree.descend(node.id)], scans),
         external: isExternal, canConnect: editable && isRuntimeNode(node), scope: isScope },
     };
@@ -193,9 +214,15 @@ export function Topology({ candidates, visible, scope, tree, links, scans, edita
   selectedId?: string; draft?: LinkDraft; pinnedIds: string[];
   onSelect: (id: string) => void; onEditLink: (id: string) => void; onDraft: (draft: LinkDraft) => void;
 }) {
+  const tTopology = useTranslations("infrastructure.topology");
+  const tNode = useTranslations("infrastructure.nodeLabels");
+  const tRel = useTranslations("infrastructure.relationshipLabels");
+  const tErrors = useTranslations("infrastructure.errors");
   const router = useRouter();
-  const { cards, arrows } = useMemo(() => layoutCards(candidates, visible, scope, tree, links, scans, editable, pinnedIds),
-    [candidates, visible, scope, tree, links, scans, editable, pinnedIds]);
+  const { cards, arrows } = useMemo(
+    () => layoutCards(candidates, visible, scope, tree, links, scans, editable, pinnedIds, tTopology, tNode, tRel),
+    [candidates, visible, scope, tree, links, scans, editable, pinnedIds, tTopology, tNode, tRel],
+  );
   const [nodes, setNodes, onNodesChange] = useNodesState(cards);
   const [error, setError] = useState<string>();
   const saving = useRef(new Map<string, Card["position"]>());
@@ -220,7 +247,7 @@ export function Topology({ candidates, visible, scope, tree, links, scans, edita
       if (state.error) throw new Error(state.error);
     } catch (failure) {
       if (saving.current.get(node.id) !== position) return;
-      setError(failure instanceof Error ? failure.message : "Die Position konnte nicht gespeichert werden.");
+      setError(failure instanceof Error ? failure.message : tErrors("saveFailed"));
       const fallback = cards.find(card => card.id === node.id);
       if (fallback) setNodes(current => current.map(card => card.id === node.id ? { ...card, position: fallback.position } : card));
     } finally {
@@ -251,7 +278,7 @@ export function Topology({ candidates, visible, scope, tree, links, scans, edita
     const existing = edges.findIndex(edge => edge.id === draft.id);
     if (existing >= 0) edges.splice(existing, 1);
     edges.push({ id: "draft", source: draft.sourceId, target: draft.targetId, type: "routed",
-      sourceHandle: "out", targetHandle: "in", label: "Entwurf", selected: false, selectable: false, focusable: false,
+      sourceHandle: "out", targetHandle: "in", label: tTopology("draftLabel"), selected: false, selectable: false, focusable: false,
       reconnectable: false, style: { stroke: "#347a3b", strokeDasharray: "5 4", strokeWidth: 2 },
       markerEnd: { type: MarkerType.ArrowClosed, color: "#347a3b" } });
   }
@@ -264,7 +291,7 @@ export function Topology({ candidates, visible, scope, tree, links, scans, edita
   } : null;
   const connect = (connection: Connection, id?: string) => onDraft({ id, sourceId: connection.source, targetId: connection.target });
 
-  return <div className="infra-map relative" aria-label="Interaktive Topologiekarte">
+  return <div className="infra-map relative" aria-label={tTopology("mapAriaLabel")}>
     <EdgeRouting obstacles={obstacles}>
       <ReactFlow<Card, Arrow> nodes={selection} edges={edges.map(attachPorts)} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={onNodesChange} onNodeDragStop={(_, node) => { void persistPosition(node); }}
@@ -284,12 +311,12 @@ export function Topology({ candidates, visible, scope, tree, links, scans, edita
           <span>{scope?.name}</span>
         </div></ViewportPortal>}
         <Controls position="bottom-right" orientation="horizontal" showInteractive={false}
-          aria-label="Kartenzoom" />
+          aria-label={tTopology("zoomAriaLabel")} />
       </ReactFlow>
     </EdgeRouting>
     {!visible.length && scope?.kind !== "service" && scope?.kind !== "project" &&
       <p className="pointer-events-none absolute inset-x-7 bottom-12 text-center text-sm text-muted">
-        {candidates.length ? "Keine Treffer für diese Filter." : "Auf dieser Ebene sind keine Einträge vorhanden."}
+        {candidates.length ? tTopology("noFilterMatches") : tTopology("noEntriesOnLevel")}
       </p>}
     {error && <p role="alert" className="absolute inset-x-3 top-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-900">{error}</p>}
   </div>;
