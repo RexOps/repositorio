@@ -611,7 +611,7 @@ export function PackageWorkspace({
             {tab === "files" && !paths.length
               ? t("noPathsInSbom")
               : tab === "findings" && pending
-              ? t("trivyScanning")
+              ? t("sbomScanning")
               : tCommon("noneFound")}
           </p>
         )}
@@ -765,7 +765,7 @@ export function PackageWorkspace({
 
             <div>
               <div className="mb-1 flex items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold">{t("trivyFindings")}</h4>
+                <h4 className="text-sm font-semibold">{t("vulnerabilityFindings")}</h4>
                 {inspectorFindings.length > 0 && (
                   <span className="text-xs text-muted">
                     {t("findingCount", { count: inspectorFindings.length })}
