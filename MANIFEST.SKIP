@@ -6,6 +6,7 @@ README.pod
 .git
 ^\.devenv/
 ^\.direnv/
+^admin/
 ^devenv\.(?:nix|yaml|lock)$
 ^devenv\.local\.(?:nix|yaml)$
 blib

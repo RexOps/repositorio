@@ -9,7 +9,6 @@ package Rex::Repositorio::Repository::Apt;
 
 use Moose;
 use Carp;
-use Fcntl qw(LOCK_EX);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -44,9 +43,7 @@ sub mirror {
   my $repo_dir = $self->app->get_repo_dir( repo => $self->repo->{name} );
   my $suite_dir = File::Spec->catdir( $repo_dir, 'dists', $dist );
   my $suite_url = "$base_url/dists/$dist";
-  make_path($suite_dir);
-  open my $lock, '>>', "$suite_dir/.repositorio.lock" or confess "Cannot open APT mirror lock: $!";
-  flock $lock, LOCK_EX or confess "Cannot lock $suite_dir: $!";
+  my $lock = $self->_lock_mirror_directory($suite_dir);
   my $staging = File::Temp->newdir( '.repositorio-XXXXXX', DIR => $suite_dir );
 
   $self->app->logger->notice("Downloading APT metadata for $dist...");
@@ -122,6 +119,7 @@ sub mirror {
   }
 
   my %replacements;
+  my (@package_indexes, @installer_archs);
   for my $component (@components) {
     for my $arch (@index_archs) {
       my $path = "$component/binary-$arch/Packages";
@@ -129,30 +127,49 @@ sub mirror {
       next if !$requested_archs{$arch} && !grep { exists $entries{"$path$_"} } ( '', @compressed_extensions );
       confess "No usable package index for $dist/$component/$arch at $suite_url" unless $index;
       next unless $option{update_files} || $option{force};
-      $self->_mirror_apt_packages( $base_url, $repo_dir, "$staging/$index", $option{force}, \%replacements );
+      push @package_indexes, "$staging/$index";
 
       next unless $images && $component eq 'main' && $arch ne 'all';
       my $udeb = _package_index( \%staged, "$component/debian-installer/binary-$arch/Packages" )
         || _package_index( \%staged, "$component/ubuntu-installer/binary-$arch/Packages" );
       confess "No usable installer package index for $dist/$arch at $suite_url" unless $udeb;
-      $self->_mirror_apt_packages( $base_url, $repo_dir, "$staging/$udeb", $option{force}, \%replacements );
+      push @package_indexes, "$staging/$udeb";
+      push @installer_archs, $arch;
+    }
+  }
+  if (@package_indexes) {
+    $self->_mirror_package_downloads($repo_dir, sub {
+      my ($visit) = @_;
+      $self->_each_apt_package($_, $visit) for @package_indexes;
+    }, sub {
+      my ($file, $entry) = @_;
+      return {
+        url => "$base_url/$file", destination => "$repo_dir/$file", entry => $entry, format => 'APT',
+        reuse => !$option{force}, replacements => \%replacements,
+      };
+    }, $option{force});
+  }
 
-      my $image_dir = "$component/installer-$arch/current/images";
-      my $sums = "$image_dir/SHA256SUMS";
-      unless ( $staged{$sums} ) {
-        $staged{$sums} = $self->_fetch_apt_file( "$suite_url/$sums", "$staging/$sums" );
-      }
-      for my $image ( @{ $self->_parse_sha256sum_file("$staging/$sums") } ) {
-        my $file = "$image_dir/$image->{file}";
-        $self->_fetch_apt_file(
-          "$suite_url/$file", "$suite_dir/$file", entry => $image, reuse => !$option{force},
-          replacements => \%replacements,
-        );
-      }
+  my $progress = $self->mirror_progress;
+  $progress->phase('images') if $progress && @installer_archs;
+  for my $arch (@installer_archs) {
+    my $image_dir = "main/installer-$arch/current/images";
+    my $sums = "$image_dir/SHA256SUMS";
+    unless ( $staged{$sums} ) {
+      $staged{$sums} = $self->_fetch_apt_file( "$suite_url/$sums", "$staging/$sums" );
+    }
+    for my $image ( @{ $self->_parse_sha256sum_file("$staging/$sums") } ) {
+      my $file = "$image_dir/$image->{file}";
+      $self->_fetch_apt_file(
+        "$suite_url/$file", "$suite_dir/$file", entry => $image, reuse => !$option{force},
+        replacements => \%replacements,
+      );
     }
   }
 
   # Publish the verified payload and immutable indexes before the new Release.
+  $self->_check_mirror_cancel(1);
+  $progress->phase('publishing') if $progress;
   for my $file ( sort keys %replacements ) {
     $self->_publish_mirror_file( "$replacements{$file}", $file );
   }
@@ -257,10 +274,10 @@ sub _read_package_index {
   return io($file)->binary->all;
 }
 
-sub _mirror_apt_packages {
-  my ( $self, $url, $repo_dir, $index, $force, $replacements ) = @_;
+sub _each_apt_package {
+  my ( $self, $index, $visit ) = @_;
   my $packages = $self->_parse_debian_package_file( $self->_read_package_index($index) );
-  $self->app->logger->notice("Downloading packages from " . basename($index) . "...");
+  $self->app->logger->notice("Reading package index " . basename($index) . "...");
   for my $package (@$packages) {
     my $file = $self->_mirror_relative_path( $package->{Filename} );
     my ($field) = grep { defined $package->{$_} } ( @hash_fields, 'MD5sum' );
@@ -268,10 +285,7 @@ sub _mirror_apt_packages {
     my $algorithm = _hash_algorithm($field);
     my $checksum = _valid_hash( $algorithm, $package->{$field} );
     my $entry = { algorithm => $algorithm, checksum => $checksum, size => $package->{Size} };
-    $self->_fetch_apt_file(
-      "$url/$file", "$repo_dir/$file", entry => $entry, reuse => !$force,
-      replacements => $replacements,
-    );
+    $visit->($file, $entry);
   }
 }
 

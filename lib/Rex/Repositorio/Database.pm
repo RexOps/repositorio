@@ -1,0 +1,442 @@
+package Rex::Repositorio::Database;
+
+use strict;
+use warnings;
+use Digest::SHA 'sha256_hex';
+use Encode 'encode_utf8';
+use JSON::XS ();
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use Try::Tiny;
+
+# VERSION
+
+use constant SESSION_SECONDS => 8 * 60 * 60;
+
+my $operation_state = q{
+  CASE WHEN (state = 'queued' AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
+    OR (state IN ('running', 'cancelling') AND NOT EXISTS (
+      SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND backend_start = worker_start
+    )) THEN 'interrupted' ELSE state END
+};
+my $operation_fields = qq{id::text, repository, kind, $operation_state AS state, message,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"};
+
+sub connect_from_env {
+  my ($class) = @_;
+  my $dsn = $ENV{REPOSITORIO_DB_DSN} // '';
+  die "Set REPOSITORIO_DB_DSN to a dbi:Pg: connection string\n" unless $dsn =~ /\Adbi:Pg:/i;
+
+  require DBI;
+  my $dbh = DBI->connect($dsn, $ENV{REPOSITORIO_DB_USER}, $ENV{REPOSITORIO_DB_PASSWORD}, {
+    RaiseError => 1,
+    PrintError => 0,
+    AutoCommit => 1,
+    pg_enable_utf8 => 1,
+  });
+  return bless {dbh => $dbh}, $class;
+}
+
+sub initialize {
+  my ($self) = @_;
+  $self->_transaction(sub {
+    my ($dbh) = @_;
+    $dbh->selectrow_array('SELECT pg_advisory_xact_lock(735979, 1)');
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_repositories (
+        name text PRIMARY KEY,
+        settings jsonb NOT NULL CHECK (jsonb_typeof(settings) = 'object')
+      )
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_admins (
+        username text PRIMARY KEY,
+        password_hash text NOT NULL,
+        failed_logins integer NOT NULL DEFAULT 0,
+        locked_until timestamptz
+      )
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_sessions (
+        token_hash text PRIMARY KEY,
+        username text NOT NULL REFERENCES repositorio_admins (username) ON DELETE CASCADE,
+        expires_at timestamptz NOT NULL
+      )
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_sessions_expiry
+        ON repositorio_sessions (expires_at)
+    });
+    $dbh->do(q{
+      CREATE TABLE IF NOT EXISTS repositorio_operations (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        repository text NOT NULL,
+        kind text NOT NULL,
+        state text NOT NULL DEFAULT 'queued',
+        message text,
+        bytes bigint,
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finished_at timestamptz,
+        worker_pid integer,
+        worker_start timestamptz
+      )
+    });
+    $dbh->do(q{
+      CREATE INDEX IF NOT EXISTS repositorio_operations_repository
+        ON repositorio_operations (repository, id DESC)
+    });
+    $dbh->do(q{ALTER TABLE repositorio_operations ADD COLUMN IF NOT EXISTS progress jsonb});
+    return 1;
+  });
+}
+
+sub repositories {
+  my ($self) = @_;
+  my $json = JSON::XS->new;
+  my $rows = $self->{dbh}->selectall_arrayref('SELECT name, settings FROM repositorio_repositories');
+  return {map { $_->[0] => $json->decode($_->[1]) } @$rows};
+}
+
+sub import_repositories {
+  my ($self, $repositories) = @_;
+  my $json = JSON::XS->new->canonical;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    my $upsert = $dbh->prepare(q{
+      INSERT INTO repositorio_repositories (name, settings) VALUES (?, CAST(? AS jsonb))
+      ON CONFLICT (name) DO UPDATE SET settings = EXCLUDED.settings
+    });
+    for my $name (sort keys %$repositories) {
+      my $settings = $repositories->{$name};
+      die "Invalid repository definition for '$name'\n"
+        unless length($name) && $name ne 'all' && ref($settings) eq 'HASH'
+        && length($settings->{type} // '') && length($settings->{local} // '');
+      $upsert->execute($name, $json->encode($settings));
+    }
+    return scalar keys %$repositories;
+  });
+}
+
+sub create_repository {
+  my ($self, $name, $settings, $sync) = @_;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    my ($created) = $dbh->selectrow_array(q{
+      INSERT INTO repositorio_repositories (name, settings) VALUES (?, CAST(? AS jsonb))
+      ON CONFLICT (name) DO NOTHING RETURNING name
+    }, undef, $name, JSON::XS->new->encode($settings));
+    return unless defined $created;
+    return $sync ? $self->_insert_operation($name, 'mirror') : $created;
+  });
+}
+
+sub set_errata_source {
+  my ($self, $name, $mode, $ecosystem) = @_;
+  my %source;
+  $source{errata} = $mode if length $mode;
+  $source{errata_ecosystem} = $ecosystem if $mode eq 'osv';
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_repositories SET settings = (
+      CASE WHEN settings->>'errata_ecosystem' IS DISTINCT FROM CAST(? AS text)
+           THEN settings - 'errata_archive' ELSE settings END
+      ) - 'errata' - 'errata_ecosystem' || CAST(? AS jsonb)
+     WHERE name = ? RETURNING name
+  }, undef, $mode eq 'osv' ? $ecosystem : undef, JSON::XS->new->encode(\%source), $name);
+}
+
+sub set_mirror_download_settings {
+  my ($self, $name, $settings) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_repositories
+       SET settings = settings - 'ip_family' - 'download_timeout' - 'download_parallelism' || CAST(? AS jsonb)
+     WHERE name = ? AND settings->>'type' IN ('Apt', 'Yum', 'OpenSuSE')
+       AND coalesce(settings->>'url', '') <> ''
+     RETURNING name
+  }, undef, JSON::XS->new->encode($settings), $name);
+}
+
+sub queue_operation {
+  my ($self, $name, $kind, $resume_id) = @_;
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    # Serialize operation starts for this repository across web workers and hosts.
+    my ($registered) = $dbh->selectrow_array(q{
+      SELECT name FROM repositorio_repositories WHERE name = ? FOR UPDATE
+    }, undef, $name);
+    return unless defined $registered;
+
+    my ($deleting) = $dbh->selectrow_array(qq{
+      SELECT 1 FROM repositorio_operations
+       WHERE repository = ? AND kind = 'delete_mirror'
+         AND ($operation_state) IN ('queued', 'running', 'cancelling')
+       LIMIT 1
+    }, undef, $name);
+    return if $deleting;
+
+    if ($kind eq 'delete_mirror') {
+      my ($active) = $dbh->selectrow_array(qq{
+        SELECT 1 FROM repositorio_operations
+         WHERE repository = ? AND ($operation_state) IN ('queued', 'running', 'cancelling')
+         LIMIT 1
+      }, undef, $name);
+      return if $active;
+      return $self->_insert_operation($name, $kind);
+    }
+
+    if ($kind eq 'mirror') {
+      my $latest = $dbh->selectrow_hashref(qq{
+        SELECT id::text, $operation_state AS state FROM repositorio_operations
+         WHERE repository = ? AND kind = 'mirror' ORDER BY repositorio_operations.id DESC LIMIT 1
+      }, undef, $name);
+      return if $latest && $latest->{state} =~ /\A(?:queued|running|cancelling)\z/;
+      return if defined $resume_id && (!$latest || $latest->{id} ne $resume_id
+        || $latest->{state} !~ /\A(?:cancelled|failed|interrupted)\z/);
+    }
+
+    return $self->_insert_operation($name, $kind);
+  });
+}
+
+sub delete_repository {
+  my ($self, $name) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    DELETE FROM repositorio_repositories WHERE name = ? RETURNING name
+  }, undef, $name);
+}
+
+sub _insert_operation {
+  my ($self, $name, $kind) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    INSERT INTO repositorio_operations (repository, kind) VALUES (?, ?) RETURNING id::text
+  }, undef, $name, $kind);
+}
+
+sub mirror_operation_repository {
+  my ($self, $id) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    SELECT repository FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
+  }, undef, $id);
+}
+
+sub cancel_mirror_operation {
+  my ($self, $id) = @_;
+  return scalar $self->{dbh}->selectrow_array(q{
+    UPDATE repositorio_operations
+       SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+           finished_at = CASE WHEN state = 'queued' THEN CURRENT_TIMESTAMP END
+     WHERE id = ? AND kind = 'mirror' AND state IN ('queued', 'running') RETURNING state
+  }, undef, $id);
+}
+
+sub fail_operation {
+  my ($self, $id, $message) = @_;
+  $self->{dbh}->do(q{
+    UPDATE repositorio_operations SET state = 'failed', message = ?, finished_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND state IN ('queued', 'running', 'cancelling')
+  }, undef, $message, $id);
+}
+
+sub run_operation {
+  my ($self, $id, $name, $work) = @_;
+  my $dbh = $self->{dbh};
+  my ($locked) = $dbh->selectrow_array(q{
+    SELECT CASE WHEN pg_try_advisory_lock(735980, hashtext(?)) THEN 1 ELSE 0 END
+  }, undef, $name);
+  return $self->fail_operation($id, 'Für dieses Repository läuft bereits ein Auftrag.') unless $locked;
+
+  my ($cancelled, $state, $message, $bytes, $error);
+  try {
+    my ($claimed) = $dbh->selectrow_array(q{
+      UPDATE repositorio_operations SET state = 'running', worker_pid = pg_backend_pid(),
+        worker_start = (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
+       WHERE id = ? AND state = 'queued' AND created_at >= CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+       RETURNING id
+    }, undef, $id);
+    return unless defined $claimed;
+    $dbh->do(q{
+      UPDATE repositorio_operations
+         SET state = 'failed', message = 'Auftrag unterbrochen.', finished_at = CURRENT_TIMESTAMP
+       WHERE repository = ? AND id <> ? AND state IN ('running', 'cancelling')
+    }, undef, $name, $id);
+
+    my $next_check = 0;
+    $bytes = $work->(sub {
+      my ($force) = @_;
+      die "Mirror sync cancelled\n" if $cancelled;
+      my $now = clock_gettime(CLOCK_MONOTONIC);
+      return if !$force && $now < $next_check;
+      $next_check = $now + 1;
+      my ($state) = $dbh->selectrow_array('SELECT state FROM repositorio_operations WHERE id = ?', undef, $id);
+      if (($state // '') eq 'cancelling') {
+        $cancelled = 1;
+        die "Mirror sync cancelled\n";
+      }
+    });
+    $state = 'succeeded';
+  } catch {
+    $error = $_;
+    $state = $cancelled ? 'cancelled' : 'failed';
+    $message = 'Der Auftrag ist fehlgeschlagen. Details stehen im Serverprotokoll.' unless $cancelled;
+    if (ref($error) eq 'Rex::Repositorio::Repository::DownloadTimeout') {
+      $message = $error->message unless $cancelled;
+      $error = "$error";
+    }
+  } finally {
+    $self->_transaction(sub {
+      $dbh->do(q{
+        UPDATE repositorio_operations SET state = ?, message = ?, bytes = ?, finished_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND state IN ('queued', 'running', 'cancelling')
+      }, undef, $state, $message, $bytes, $id) if defined $state;
+      # A resumable state becomes visible only after the repository lock is released.
+      $dbh->selectrow_array('SELECT pg_advisory_unlock(735980, hashtext(?))', undef, $name);
+    });
+  };
+  die $error if defined $error && !$cancelled;
+}
+
+sub operations {
+  my ($self) = @_;
+  my $dbh = $self->{dbh};
+  my $recent = $dbh->selectall_arrayref(
+    "SELECT $operation_fields FROM repositorio_operations ORDER BY repositorio_operations.id DESC LIMIT 50", {Slice => {}});
+  my $mirrors = $dbh->selectall_arrayref(qq{
+    SELECT DISTINCT ON (repository) $operation_fields FROM repositorio_operations
+    WHERE kind = 'mirror' ORDER BY repository, repositorio_operations.id DESC
+  }, {Slice => {}});
+  my $daily = $dbh->selectall_arrayref(q{
+    SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day,
+      count(*) FILTER (WHERE state = 'succeeded')::int AS succeeded,
+      count(*) FILTER (WHERE state = 'failed')::int AS failed
+    FROM repositorio_operations
+    WHERE kind = 'mirror' AND state IN ('succeeded', 'failed')
+      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+    GROUP BY 1 ORDER BY 1
+  }, {Slice => {}});
+  my $storage = $dbh->selectall_arrayref(q{
+    SELECT DISTINCT ON (repository) repository, bytes::text,
+      to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "measuredAt"
+    FROM repositorio_operations WHERE kind = 'storage' AND state = 'succeeded'
+    ORDER BY repository, id DESC
+  }, {Slice => {}});
+  return {recent => $recent, mirrors => $mirrors, daily => $daily, storage => $storage};
+}
+
+sub mirror_operation_details {
+  my ($self, $id) = @_;
+  my $operation = $self->{dbh}->selectrow_hashref(qq{
+    SELECT $operation_fields, progress, NOT EXISTS (
+      SELECT 1 FROM repositorio_operations newer
+       WHERE newer.repository = repositorio_operations.repository
+         AND newer.kind = 'mirror' AND newer.id > repositorio_operations.id
+    ) AS latest
+    FROM repositorio_operations WHERE id = ? AND kind = 'mirror'
+  }, undef, $id);
+  return unless $operation;
+  $operation->{progress} = JSON::XS->new->decode($operation->{progress}) if defined $operation->{progress};
+  return $operation;
+}
+
+sub save_operation_progress {
+  my ($self, $id, $progress) = @_;
+  $self->{dbh}->do(q{
+    UPDATE repositorio_operations SET progress = CAST(? AS jsonb) WHERE id = ? AND state IN ('running', 'cancelling')
+  }, undef, JSON::XS->new->encode($progress), $id);
+}
+
+sub create_admin {
+  my ($self, $username, $password) = @_;
+  $username = _username($username);
+  die "Use a username with 3-64 letters, digits, dots, underscores or hyphens\n" unless defined $username;
+  die "Use a password with 12-256 characters\n" unless defined $password && length($password) >= 12 && length($password) <= 256;
+
+  my ($created) = $self->{dbh}->selectrow_array(q{
+    INSERT INTO repositorio_admins (username, password_hash) VALUES (?, ?)
+    ON CONFLICT (username) DO NOTHING RETURNING username
+  }, undef, $username, _password_hash($password));
+  die "Administrator '$username' already exists\n" unless defined $created;
+  return $created;
+}
+
+sub login {
+  my ($self, $username, $password) = @_;
+  $username = _username($username);
+  return unless defined $username && defined $password && length($password) && length($password) <= 256;
+
+  return $self->_transaction(sub {
+    my ($dbh) = @_;
+    my $account = $dbh->selectrow_hashref(q{
+      SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
+        FROM repositorio_admins WHERE username = ? FOR UPDATE
+    }, undef, $username);
+    unless ($account) {
+      _password_hash($password);
+      return;
+    }
+    return if $account->{locked};
+
+    require Crypt::Argon2;
+    unless (Crypt::Argon2::argon2id_verify($account->{password_hash}, encode_utf8($password))) {
+      $dbh->do(q{
+        UPDATE repositorio_admins
+           SET failed_logins = CASE WHEN failed_logins >= 4 THEN 0 ELSE failed_logins + 1 END,
+               locked_until = CASE WHEN failed_logins >= 4 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' END
+         WHERE username = ?
+      }, undef, $username);
+      return;
+    }
+
+    require Crypt::URandom;
+    my $token = unpack 'H*', Crypt::URandom::urandom(32);
+    $dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
+    $dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
+    $dbh->do(q{
+      INSERT INTO repositorio_sessions (token_hash, username, expires_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP + CAST(? AS integer) * INTERVAL '1 second')
+    }, undef, sha256_hex($token), $username, SESSION_SECONDS);
+    return {token => $token, expiresIn => SESSION_SECONDS};
+  });
+}
+
+sub session_user {
+  my ($self, $token) = @_;
+  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  return scalar $self->{dbh}->selectrow_array(q{
+    SELECT username FROM repositorio_sessions
+     WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
+  }, undef, sha256_hex($token));
+}
+
+sub revoke_session {
+  my ($self, $token) = @_;
+  return unless defined $token && $token =~ /\A[0-9a-f]{64}\z/;
+  $self->{dbh}->do('DELETE FROM repositorio_sessions WHERE token_hash = ?', undef, sha256_hex($token));
+}
+
+sub _username {
+  my ($value) = @_;
+  return unless defined $value && $value =~ /\A[a-z0-9][a-z0-9_.-]{2,63}\z/iaa;
+  return lc $value;
+}
+
+sub _password_hash {
+  my ($password) = @_;
+  require Crypt::Argon2;
+  require Crypt::URandom;
+  return Crypt::Argon2::argon2id_pass(encode_utf8($password), Crypt::URandom::urandom(16), 3, '64M', 1, 32);
+}
+
+sub _transaction {
+  my ($self, $callback) = @_;
+  my $dbh = $self->{dbh};
+  $dbh->begin_work;
+  return try {
+    my $result = $callback->($dbh);
+    $dbh->commit;
+    return $result;
+  } catch {
+    my $error = $_;
+    try { $dbh->rollback };
+    die $error;
+  };
+}
+
+1;

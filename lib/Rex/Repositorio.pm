@@ -35,13 +35,15 @@ has logger     => ( is => 'ro' );
 
 sub ua {
   my ( $self, %option ) = @_;
-  my $ua = LWP::UserAgent->new;
+  my $local_address = exists $option{local_address}
+    ? $option{local_address} : $self->config->{DownloadLocalAddress};
+  my $ua = LWP::UserAgent->new(local_address => $local_address);
   $ua->env_proxy;
 
-  if ( $self->config->{DownloadTimeout} ) {
-    $self->logger->debug(
-      "Setting download timeout to: " . $self->config->{DownloadTimeout} );
-    $ua->timeout( $self->config->{DownloadTimeout} );
+  my $timeout = $option{timeout} // $self->config->{DownloadTimeout};
+  if ($timeout) {
+    $self->logger->debug("Setting download timeout to: $timeout");
+    $ua->timeout($timeout);
   }
 
   if ( exists $option{ssl_opts} ) {
@@ -130,8 +132,8 @@ sub parse_cli_option {
     );
   }
 
-  elsif ( exists $option{server} && exists $option{repo} ) {
-    $self->server( repo => $option{repo} );
+  elsif ( exists $option{server} && ( exists $option{repo} || length($ENV{REPOSITORIO_DB_DSN} // '') ) ) {
+    $self->server( exists $option{repo} ? ( repo => $option{repo} ) : () );
   }
 
   elsif ( exists $option{list} ) {
@@ -162,7 +164,8 @@ sub server {
     @_,
     {
       repo => {
-        type => SCALAR
+          type     => SCALAR,
+          optional => 1,
       },
     }
   );
@@ -171,9 +174,15 @@ sub server {
 
   # pass config to mojo app
   $ENV{'REPO_CONFIG'} = encode_json( $self->config );
-  $ENV{'REPO_NAME'}   = $option{repo};
+  my $server_type = 'Yum';
+  if (exists $option{repo}) {
+    $ENV{'REPO_NAME'} = $option{repo};
+    $server_type = $self->config->{Repository}->{ $option{repo} }->{type};
+  }
+  else {
+    delete $ENV{'REPO_NAME'};
+  }
   $ENV{'MOJO_MAX_MESSAGE_SIZE'} = 1024 * 1024 * 1024 * 1024; # set max_message_size astronomically high / TODO: make it configurable
-  my $server_type = $self->config->{Repository}->{ $option{repo} }->{type};
   if ( $server_type eq "Apt"
     || $server_type eq "OpenSuSE"
     || $server_type eq "Plain" )
@@ -356,6 +365,14 @@ sub mirror {
         type     => BOOLEAN,
         optional => 1,
       },
+      check_cancel => {
+        type     => CODEREF,
+        optional => 1,
+      },
+      mirror_progress => {
+        type     => OBJECT,
+        optional => 1,
+      },
       force => {
         type     => BOOLEAN,
         optional => 1,
@@ -375,6 +392,8 @@ sub mirror {
       type    => $type,
       options => {
         app  => $self,
+        mirror_cancel => $option{check_cancel},
+        mirror_progress => $option{mirror_progress},
         repo => {
           name => $repo,
           %{ $self->config->{Repository}->{$repo} },
@@ -450,13 +469,13 @@ sub tag {
       if ( -d $srcfile ) {
         push @dirs, $srcfile;
         $self->logger->debug("Creating directory: $dstfile");
-        mkdir $dstfile;
+        mkdir $dstfile or die "Cannot create snapshot directory $dstfile: $!\n";
         next;
       }
 
       $self->logger->debug(
         "Linking (hard): $srcfile -> $dstfile");
-      link $srcfile, $dstfile;
+      link $srcfile, $dstfile or die "Cannot link snapshot file $dstfile: $!\n";
     }
     closedir $dh;
   }
@@ -549,6 +568,9 @@ sub _help {
     "--add-file=file     add a file to a repository (needs --repo)",
     "--remove-file=file  remove a file from a repository (needs --repo)",
     "--list              list known repositories",
+    "--db-init           initialize the PostgreSQL schema",
+    "--db-import         import repository definitions into PostgreSQL",
+    "--admin-create=NAME create an administrator and read its password from stdin",
     "--server            start a server for file delivery. (not available for all repository types)",
     "--update-errata     updates the errata database for a repo (needs --repo)",
     "--errata            query errata for a package (needs --repo, --package, --version, --arch)",
