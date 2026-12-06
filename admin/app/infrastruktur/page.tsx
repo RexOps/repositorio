@@ -4,7 +4,10 @@ import { LoginForm } from "../login-form";
 import { ViewError } from "../management-views";
 import { InfrastructureView } from "./view";
 import { demoInfrastructure } from "./demo";
-import type { ImportDetails, Infrastructure } from "./model";
+import {
+  enrichImportFindings, hierarchy, severities,
+  type ImportDetails, type Infrastructure, type ScopeFinding, type Severity,
+} from "./model";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Infrastruktur · Repositorio" };
@@ -16,16 +19,33 @@ export default async function InfrastructurePage({ searchParams }: {
   const query = await searchParams;
   const tab = query.tab === "tree" || query.tab === "import" ? query.tab : "overview";
   const nodeId = typeof query.node === "string" && idPattern.test(query.node) ? query.node : undefined;
-  const view = query.view === "impact" || query.view === "packages" || query.view === "manage" ? query.view : "tree";
+  const view = query.view === "impact" || query.view === "packages" || query.view === "vulnerabilities" || query.view === "manage"
+    ? query.view : "tree";
   const selectedImport = typeof query.import === "string" && idPattern.test(query.import) ? query.import : undefined;
   const environment = typeof query.env === "string" ? query.env : undefined;
-  const selection = { tab, nodeId, view, environment } as const;
+  const severity = typeof query.severity === "string" && severities.includes(query.severity as Severity)
+    ? (query.severity as Severity) : undefined;
+  const component = typeof query.component === "string" && query.component.length > 0 ? query.component : undefined;
+  const display = query.display === "tree" ? "tree" : undefined;
+  const treeMode = query.treeMode === "dependents" ? "dependents" : undefined;
+  const selection = { tab, nodeId, view, environment, severity, component, display, treeMode } as const;
 
   if (!process.env.REPOSITORIO_API_URL && process.env.REPOSITORIO_DEMO === "1") {
     const demo = demoInfrastructure();
     const id = selectedImport ?? demo.data.latest.find(item => item.nodeId === nodeId)?.id;
     const details = tab === "import" || view === "packages" ? demo.details.find(item => item.id === id) : undefined;
-    return <AdminFrame section="infrastruktur" demo><InfrastructureView data={demo.data} selection={selection} details={details} editable={false} /></AdminFrame>;
+    let scopeFindings: ScopeFinding[] | undefined;
+    if (tab === "tree" && view === "vulnerabilities") {
+      const tree = hierarchy(demo.data.nodes);
+      const active = nodeId ? tree.byId.get(nodeId) : undefined;
+      const scopeIds = active ? new Set([active.id, ...tree.descend(active.id).map(node => node.id)]) : undefined;
+      scopeFindings = demo.details
+        .filter(item => !scopeIds || scopeIds.has(item.nodeId))
+        .flatMap(enrichImportFindings);
+    }
+    return <AdminFrame section="infrastruktur" demo>
+      <InfrastructureView data={demo.data} selection={selection} details={details} scopeFindings={scopeFindings} editable={false} />
+    </AdminFrame>;
   }
   const configured = Boolean(adminOrigin());
   const token = await sessionToken();
@@ -43,6 +63,7 @@ export default async function InfrastructurePage({ searchParams }: {
   const detailsId = tab === "import" ? selectedImport
     : tab === "tree" && view === "packages" ? data.latest.find(item => item.nodeId === nodeId)?.id : undefined;
   let details: ImportDetails | undefined;
+  let scopeFindings: ScopeFinding[] | undefined;
   let detailsError: string | undefined;
   if (detailsId) {
     try {
@@ -53,8 +74,23 @@ export default async function InfrastructurePage({ searchParams }: {
     } catch {
       detailsError = "Der ausgewählte SBOM-Import konnte nicht geladen werden.";
     }
+  } else if (tab === "tree" && view === "vulnerabilities") {
+    try {
+      const response = await requestAdmin(
+        "/infrastructure/findings",
+        undefined,
+        token,
+        nodeId ? new URLSearchParams({ node: nodeId }) : undefined,
+      );
+      if (response.status === 401) return <LoginForm configured expired />;
+      if (!response.ok) throw new Error("Unsuccessful findings request");
+      const payload: { findings?: ScopeFinding[] } = await response.json();
+      scopeFindings = payload.findings ?? [];
+    } catch {
+      detailsError = "Die Schwachstellen konnten nicht geladen werden.";
+    }
   }
   return <AdminFrame section="infrastruktur" username={data.username}>
-    <InfrastructureView data={data} selection={selection} details={details} detailsError={detailsError} editable />
+    <InfrastructureView data={data} selection={selection} details={details} scopeFindings={scopeFindings} detailsError={detailsError} editable />
   </AdminFrame>;
 }

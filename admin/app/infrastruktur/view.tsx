@@ -3,13 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Folder, Network, Package, Server, ShieldCheck, Upload, Workflow } from "lucide-react";
+import { ArrowLeft, ArrowRight, Folder, Network, Package, Server, ShieldCheck, Upload, Workflow } from "lucide-react";
 import { RescanForm, UploadForm } from "./forms";
 import {
-  type ImportDetails, type InfraNode, type Infrastructure, type Severity, hierarchy, scanSummary, severityLabels, severities,
+  type ImportDetails, type InfraNode, type Infrastructure, type ScopeFinding, type Severity,
+  hierarchy, scanSummary, severityLabels, severities,
 } from "./model";
 import { PackageWorkspace } from "./packages";
 import { TreeWorkspace } from "./tree";
+import { VulnerabilitiesWorkspace } from "./vulnerabilities";
 import {
   button, CveBadges, field, infraPath, Labeled, panel, primary, ScanBadge, ScanCoverage, type Selection, stamp, textLink,
 } from "./ui";
@@ -62,7 +64,8 @@ function Overview({ data, tree, scans, environment, editable }: {
     </div>
     <div className={`${panel} flex flex-wrap items-center gap-3 p-4`}>
       <h2 className="text-sm font-semibold">Eindeutige CVEs</h2>
-      <CveBadges cves={summary.cves} scanned={summary.scanned} showZero={summary.scanned > 0} />
+      <CveBadges cves={summary.cves} scanned={summary.scanned} showZero={summary.scanned > 0}
+        hrefFor={severity => infraPath({ tab: "tree", view: "vulnerabilities", severity })} />
       <span className="ml-auto text-xs text-muted">Letzter Scan {stamp(summary.lastScan)}</span>
     </div>
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_250px]">
@@ -106,7 +109,8 @@ function Overview({ data, tree, scans, environment, editable }: {
                   {services.map(service => <li key={service.id}><Link href={infraPath({ tab: "tree", nodeId: service.id, view: "packages" })}
                     className={`${textLink} break-all font-mono text-xs`}>{service.name}</Link></li>)}
                 </ul>{!services.length && "—"}</td>
-                <td className="space-y-2 px-3 py-3 align-top"><CveBadges cves={summary.cves} scanned={summary.scanned} />
+                <td className="space-y-2 px-3 py-3 align-top"><CveBadges cves={summary.cves} scanned={summary.scanned}
+                  hrefFor={severity => infraPath({ tab: "tree", nodeId: node.id, view: "vulnerabilities", severity })} />
                   <ScanCoverage scanned={summary.scanned} total={summary.total} /></td>
               </tr>)}
             </tbody>
@@ -130,8 +134,8 @@ function Overview({ data, tree, scans, environment, editable }: {
   </section>;
 }
 
-function Imports({ data, active, tree, details, editable }: {
-  data: Infrastructure; active?: InfraNode; tree: Hierarchy; details?: ImportDetails; editable: boolean;
+function Imports({ data, active, tree, details, editable, selection }: {
+  data: Infrastructure; active?: InfraNode; tree: Hierarchy; details?: ImportDetails; editable: boolean; selection: Selection;
 }) {
   return <section className="grid gap-5">
     {editable && <UploadForm key={active?.id ?? "upload"} nodes={data.nodes} defaultTarget={active?.id} />}
@@ -146,7 +150,14 @@ function Imports({ data, active, tree, details, editable }: {
           <ScanBadge scan={details} />{editable && details.state !== "scanning" && details.state !== "queued" && <RescanForm id={details.id} />}
         </div>
       </div>
-      <PackageWorkspace key={details.id} details={details} />
+      <PackageWorkspace
+        key={details.id}
+        details={details}
+        initialSelectedId={selection.component}
+        rootName={tree.byId.get(details.nodeId)?.name ?? (details.artifact || details.filename)}
+        initialDisplay={selection.display}
+        initialTreeMode={selection.treeMode}
+      />
     </section>}
     <section className={panel}>
       <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -181,8 +192,8 @@ function Imports({ data, active, tree, details, editable }: {
   </section>;
 }
 
-export function InfrastructureView({ data, selection, details, detailsError, editable }: {
-  data: Infrastructure; selection: Selection; details?: ImportDetails; detailsError?: string; editable: boolean;
+export function InfrastructureView({ data, selection, details, scopeFindings, detailsError, editable }: {
+  data: Infrastructure; selection: Selection; details?: ImportDetails; scopeFindings?: ScopeFinding[]; detailsError?: string; editable: boolean;
 }) {
   const router = useRouter();
   const tree = useMemo(() => hierarchy(data.nodes), [data.nodes]);
@@ -199,17 +210,30 @@ export function InfrastructureView({ data, selection, details, detailsError, edi
     return () => window.clearInterval(interval);
   }, [router, editable, scanning]);
   const packages = selection.tab === "tree" && selection.view === "packages" && active && active.kind !== "group";
+  const vulnerabilities = selection.tab === "tree" && selection.view === "vulnerabilities";
   const impact = selection.tab === "tree" && selection.view === "impact";
-  const activeSummary = active ? scanSummary([active, ...tree.descend(active.id)], scans) : undefined;
+  const activeSummary = active ? scanSummary([active, ...tree.descend(active.id)], scans)
+    : vulnerabilities ? scanSummary(data.nodes, scans) : undefined;
   return <div className="grid gap-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-3xl font-semibold tracking-tight">{packages ? active.name : impact ? "Ausfallanalyse" : selection.tab === "import" ? "SBOM-Import" : selection.tab === "tree" ? "Service Tree" : "Infrastruktur"}</h1>
-        {packages && activeSummary && <div className="mt-2"><CveBadges cves={activeSummary.cves} scanned={activeSummary.scanned} /></div>}
+      <div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-3xl font-semibold tracking-tight">{packages ? active.name : vulnerabilities ? (active ? active.name : "Infrastruktur") : impact ? "Ausfallanalyse" : selection.tab === "import" ? "SBOM-Import" : selection.tab === "tree" ? "Service Tree" : "Infrastruktur"}</h1>
+          {vulnerabilities && active?.environment && <span className="rounded bg-mint px-2 py-0.5 text-xs font-medium text-brand-strong">{active.environment}</span>}
+        </div>
+        {packages && activeSummary && <div className="mt-2"><CveBadges cves={activeSummary.cves} scanned={activeSummary.scanned}
+          hrefFor={severity => infraPath({ tab: "tree", nodeId: active.id, view: "vulnerabilities", severity })} /></div>}
+        {vulnerabilities && activeSummary && <p className="mt-1 text-sm text-muted">
+          {activeSummary.scannedServices} von {activeSummary.services} Diensten gescannt · Letzter Scan {stamp(activeSummary.lastScan)}
+        </p>}
       </div>
       {selection.tab === "overview" && <div className="flex flex-wrap gap-2">
         <Link className={button} href={infraPath({ tab: "tree" })}><Network size={16} aria-hidden="true" />Service Tree öffnen</Link>
         {editable && <Link className={primary} href={infraPath({ tab: "import" })}><Upload size={16} aria-hidden="true" />SBOM hochladen</Link>}
       </div>}
+      {vulnerabilities && <Link className={button} href={active ? infraPath({ tab: "tree", nodeId: active.id }) : infraPath({ tab: "overview" })}>
+        <ArrowLeft size={16} aria-hidden="true" />{active ? "Zurück zum Service Tree" : "Zurück zur Übersicht"}
+      </Link>}
     </div>
     <nav aria-label="Infrastrukturbereich" className="flex flex-wrap gap-5 border-b border-line">
       {([["overview", "Übersicht"], ["tree", "Service Tree"], ["import", "SBOM-Import"]] as const).map(([key, title]) =>
@@ -218,17 +242,44 @@ export function InfrastructureView({ data, selection, details, detailsError, edi
     </nav>
     {detailsError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900">{detailsError}</p>}
     {selection.tab === "overview" ? <Overview data={data} tree={tree} scans={scans} environment={selection.environment} editable={editable} /> :
-      selection.tab === "import" ? <Imports data={data} tree={tree} active={active} details={details} editable={editable} /> :
-        packages ? <>
+      selection.tab === "import" ? <Imports data={data} tree={tree} active={active} details={details} editable={editable} selection={selection} /> :
+        vulnerabilities ? <>
           <nav aria-label="Aktuelle Ebene" className="flex flex-wrap items-center gap-2 text-sm">
-            <Link className={textLink} href={infraPath({ tab: "tree" })}>Gruppen</Link>
-            {tree.ancestry(active).map(node => <span key={node.id} className="flex gap-2"><span className="text-muted">/</span>
-              <Link className={textLink} href={infraPath({ tab: "tree", nodeId: node.id })}>{node.name}</Link></span>)}
+            {active ? <>
+              <Link className={textLink} href={infraPath({ tab: "tree" })}>Gruppen</Link>
+              {tree.ancestry(active).map(node => <span key={node.id} className="flex gap-2"><span className="text-muted">/</span>
+                <Link className={textLink} href={infraPath({ tab: "tree", nodeId: node.id })}>{node.name}</Link></span>)}
+            </> : <Link className={textLink} href={infraPath({ tab: "overview" })}>Übersicht</Link>}
+            <span className="text-muted">/</span><span>Schwachstellen</span>
           </nav>
-          {details ? <PackageWorkspace key={details.id} details={details} /> : <section className={`${panel} p-4`}>
-            <p className="mb-3 text-sm text-muted">{detailsError ? "Komponenten sind gerade nicht verfügbar." : "Für dieses Ziel wurde noch kein SBOM importiert."}</p>
-            {editable && <Link className={primary} href={infraPath({ tab: "import", nodeId: active.id })}>SBOM hochladen</Link>}
-          </section>}
-        </> : <TreeWorkspace key={`${selection.view}:${active?.id ?? ""}`} data={data} selection={selection} active={active} tree={tree} scans={scans} editable={editable} />}
+          <VulnerabilitiesWorkspace
+            key={`${active?.id ?? "all"}:${selection.severity ?? ""}`}
+            findings={scopeFindings ?? []}
+            initialSeverity={selection.severity ?? ""}
+            active={active}
+            tree={tree}
+            scans={scans}
+          />
+        </> :
+          packages ? <>
+            <nav aria-label="Aktuelle Ebene" className="flex flex-wrap items-center gap-2 text-sm">
+              <Link className={textLink} href={infraPath({ tab: "tree" })}>Gruppen</Link>
+              {tree.ancestry(active).map(node => <span key={node.id} className="flex gap-2"><span className="text-muted">/</span>
+                <Link className={textLink} href={infraPath({ tab: "tree", nodeId: node.id })}>{node.name}</Link></span>)}
+            </nav>
+            {details ? (
+              <PackageWorkspace
+                key={details.id}
+                details={details}
+                initialSelectedId={selection.component}
+                rootName={active.name}
+                initialDisplay={selection.display}
+                initialTreeMode={selection.treeMode}
+              />
+            ) : <section className={`${panel} p-4`}>
+              <p className="mb-3 text-sm text-muted">{detailsError ? "Komponenten sind gerade nicht verfügbar." : "Für dieses Ziel wurde noch kein SBOM importiert."}</p>
+              {editable && <Link className={primary} href={infraPath({ tab: "import", nodeId: active.id })}>SBOM hochladen</Link>}
+            </section>}
+          </> : <TreeWorkspace key={`${selection.view}:${active?.id ?? ""}`} data={data} selection={selection} active={active} tree={tree} scans={scans} editable={editable} />}
   </div>;
 }

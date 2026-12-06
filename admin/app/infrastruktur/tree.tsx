@@ -355,7 +355,8 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
           <section aria-label="Topologie" className={`${panel} min-w-0 overflow-hidden`}>
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
               <h2 className="flex items-center gap-2 text-sm font-semibold"><Network size={17} className="text-brand-strong" aria-hidden="true" />Topologie</h2>
-              <CveBadges cves={scopeSummary.cves} scanned={scopeSummary.scanned} />
+              <CveBadges cves={scopeSummary.cves} scanned={scopeSummary.scanned}
+                hrefFor={severity => infraPath({ tab: "tree", nodeId: active?.id, view: "vulnerabilities", severity })} />
               {otherNodes.length > 0 && <select aria-label="Knoten aus anderer Ebene einblenden"
                 className="max-w-full rounded border border-line bg-white px-2 py-1 text-xs" value=""
                 onChange={event => { if (event.target.value) setPinnedIds([...pinnedIds, event.target.value]); }}>
@@ -387,7 +388,8 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
                 {selected && <span className="rounded bg-mint px-2 py-1 text-xs text-brand-strong">{nodeLabels[selected.kind]}</span>}
               </div>
               {selected?.environment && <p className="text-xs text-muted">{selected.environment}</p>}
-              <CveBadges cves={summary.cves} scanned={summary.scanned} />
+              <CveBadges cves={summary.cves} scanned={summary.scanned}
+                hrefFor={severity => infraPath({ tab: "tree", nodeId: selected?.id, view: "vulnerabilities", severity })} />
               <ScanCoverage scanned={summary.scanned} total={summary.total} />
               {selectedScan && <div className="grid gap-2">
                 <ScanBadge scan={selectedScan} />
@@ -402,6 +404,7 @@ export function TreeWorkspace({ data, selection, active, tree, scans, editable }
                 {selected.id !== active?.id || selected.kind === "service" || selected.kind === "project"
                   ? <Link className={primary} href={nodeDestination(selected)}>{action}</Link> : null}
                 {selected.kind === "system" && selected.id === active?.id && <Link className={button} href={openNode(selected, "packages")}>Pakete öffnen</Link>}
+                {summary.scanned > 0 && <Link className={button} href={infraPath({ tab: "tree", nodeId: selected.id, view: "vulnerabilities" })}>Schwachstellen öffnen</Link>}
                 {isRuntimeNode(selected) && <Link className={button} href={openNode(selected, "impact")}>Ausfall simulieren</Link>}
                 {editable && <>
                   <button type="button" className={button} onClick={() => setEditNode(true)}>{nodeLabels[selected.kind]} bearbeiten</button>

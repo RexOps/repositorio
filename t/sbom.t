@@ -3,6 +3,7 @@ use warnings;
 use utf8;
 use Test::More;
 use JSON::XS qw(encode_json);
+use Rex::Repositorio::Infrastructure;
 use Rex::Repositorio::SBOM;
 use Rex::Repositorio::SBOM::Trivy;
 
@@ -70,5 +71,36 @@ is_deeply $spdx_json->{dependencies}, [], 'does not infer dependencies from file
 
 eval { Rex::Repositorio::SBOM->parse('{"components":[]}') };
 like $@, qr/Ungültiges SBOM/, 'rejects arbitrary JSON';
+
+my $enrich_inventory = {
+  roots        => ['root'],
+  dependencies => [['root', 'parent'], ['parent', 'example'], ['orphanA', 'orphanB']],
+  components   => [
+    {id => 'root',    name => 'svc',     version => '1',     purl => 'pkg:golang/svc@1',     paths => []},
+    {id => 'parent',  name => 'parent',  version => '2',     purl => 'pkg:golang/parent@2',  paths => []},
+    {id => 'example', name => 'example', version => '1.2.3', purl => $purl,                  paths => ['/app/example.js']},
+    {id => 'orphanB', name => 'orphanB', version => '0.1',   purl => 'pkg:npm/orphanb@0.1',  paths => []},
+    {id => 'alone',   name => 'alone',   version => '0.2',   purl => '',                     paths => []},
+  ],
+};
+my @enriched = Rex::Repositorio::Infrastructure::_enrich_findings([
+  {id => 'CVE-2099-0001', severity => 'CRITICAL', componentId => 'root',    package => 'svc',     version => '1',     fixedVersion => '2', path => ''},
+  {id => 'CVE-2099-0002', severity => 'HIGH',     componentId => 'parent',  package => 'parent',  version => '2',     fixedVersion => '',  path => ''},
+  {id => 'GHSA-DEMO-0001', severity => 'MEDIUM',  componentId => 'example', package => 'example', version => '1.2.3', fixedVersion => '1.2.4', path => '/app/extra.js'},
+  {id => 'CVE-2099-0003', severity => 'LOW',      componentId => 'orphanB', package => 'orphanB', version => '0.1',   fixedVersion => '',  path => ''},
+  {id => 'CVE-2099-0004', severity => 'LOW',      componentId => 'alone',   package => 'alone',   version => '0.2',   fixedVersion => '',  path => ''},
+  {id => 'CVE-2099-0005', severity => 'UNKNOWN',  componentId => undef,     package => 'missing', version => '9',     fixedVersion => '',  path => '/tmp/x'},
+], $enrich_inventory, {nodeId => '12', importId => '34', finishedAt => '2026-12-06T20:00:00Z'});
+
+is $enriched[0]->{relationship}, 'root', 'enriches root dependency relationship';
+is $enriched[1]->{relationship}, 'direct', 'enriches direct dependency relationship';
+is $enriched[2]->{relationship}, 'transitive', 'enriches transitive dependency relationship';
+is $enriched[2]->{purl}, $purl, 'enriches component purl';
+is_deeply $enriched[2]->{paths}, ['/app/example.js', '/app/extra.js'], 'merges unique component and finding paths';
+is $enriched[3]->{relationship}, 'linked', 'enriches linked component without root ancestry';
+is $enriched[4]->{relationship}, 'unknown', 'enriches disconnected component as unknown';
+is $enriched[5]->{relationship}, 'unassigned', 'enriches unmapped finding as unassigned';
+is_deeply $enriched[5]->{paths}, ['/tmp/x'], 'preserves finding path when component is unassigned';
+is $enriched[2]->{nodeId}, '12', 'attaches nodeId metadata';
 
 done_testing;

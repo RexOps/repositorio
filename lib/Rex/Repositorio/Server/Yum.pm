@@ -119,6 +119,7 @@ sub startup {
         required_scope => 'infrastructure',
       );
       $infra_auth->get('/')->to('infrastructure#overview');
+      $infra_auth->get('/findings')->to('infrastructure#findings');
       $infra_auth->post('/nodes')->to('infrastructure#save_node');
       $infra_auth->put('/nodes/:id')->to('infrastructure#save_node');
       $infra_auth->delete('/nodes/:id')->to('infrastructure#delete_node');

@@ -18,6 +18,22 @@ sub overview {
   });
 }
 
+sub findings {
+  my ($self) = @_;
+  return $self->_with_auth(sub {
+    my $store = shift->infrastructure;
+    my $node_id = $self->param('node');
+    if (defined($node_id) && length($node_id)) {
+      return $self->_error(400, 'Ungültiger Eintrag.') unless _id($node_id);
+    } else {
+      $node_id = undef;
+    }
+    my $result = $store->scope_findings($node_id);
+    return $self->_error(404, 'Eintrag nicht gefunden.') unless defined $result;
+    return $self->render(json => $result);
+  });
+}
+
 sub save_node {
   my ($self) = @_;
   return $self->_with_auth(sub {

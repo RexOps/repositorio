@@ -57,7 +57,9 @@ function ServiceCard({ data }: NodeProps<Card>) {
       </div>
       <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${severe ? "bg-red-600" : high ? "bg-indigo-600" : summary.scanned ? "bg-brand" : "bg-stone-300"}`} aria-hidden="true" />
     </div>
-    <div className="mt-2"><CveBadges cves={summary.cves} scanned={summary.scanned} /></div>
+    <div className="mt-2"><CveBadges cves={summary.cves} scanned={summary.scanned}
+      hrefFor={severity => infraPath({ tab: "tree", nodeId: node.id, view: "vulnerabilities", severity })}
+      linkClassName="nodrag nopan" /></div>
     {!scope && <Link className="nodrag nopan mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-strong hover:underline" href={nodeDestination(node)}>
       {action}<ExternalLink size={11} aria-hidden="true" />
     </Link>}

@@ -34,6 +34,57 @@ export type Finding = Cve & {
   componentId: string | null; package: string; version: string; fixedVersion: string; path: string; title: string;
 };
 export type ImportDetails = ImportSummary & { inventory: Inventory; findings: Finding[] };
+export type ComponentRelationship = "root" | "direct" | "transitive" | "linked" | "unknown" | "unassigned";
+export type VulnerabilitySource = "CVE" | "OSV";
+export type FixFilter = "" | "fixed" | "unfixed";
+export type ScopeFinding = Finding & {
+  nodeId: string;
+  importId: string;
+  finishedAt: string | null;
+  purl: string;
+  paths: string[];
+  relationship: ComponentRelationship;
+};
+export type FindingFilters = {
+  query?: string;
+  severity?: Severity | "";
+  fixStatus?: FixFilter;
+  ecosystem?: string;
+  source?: VulnerabilitySource | "";
+};
+export type VulnerabilityGroup = {
+  id: string;
+  source: VulnerabilitySource;
+  severity: Severity;
+  title: string;
+  occurrences: ScopeFinding[];
+  packages: { package: string; version: string; ecosystem: string }[];
+  nodeIds: string[];
+  ecosystems: string[];
+  fixedVersions: string[];
+  hasFix: boolean;
+};
+export type AffectedPackageGroup = {
+  key: string;
+  package: string;
+  version: string;
+  ecosystem: string;
+  severity: Severity;
+  findings: ScopeFinding[];
+  vulnerabilities: { id: string; severity: Severity; source: VulnerabilitySource; title: string; fixedVersion: string }[];
+  nodeIds: string[];
+  fixedVersions: string[];
+  hasFix: boolean;
+};
+
+export const componentRelationshipLabels: Record<ComponentRelationship, string> = {
+  root: "Wurzel",
+  direct: "Direkt",
+  transitive: "Transitiv",
+  linked: "Verknüpft",
+  unknown: "Beziehung unbekannt",
+  unassigned: "Nicht zugeordnet",
+};
 
 export const emptyInfrastructure: Infrastructure = { nodes: [], links: [], latest: [], imports: [] };
 
@@ -191,4 +242,234 @@ export function componentIndex(inventory: Inventory) {
   }
   for (const id of remaining) ordered.push(byId.get(id)!);
   return { ordered, byId, outgoing, incoming, depth };
+}
+
+export function purlEcosystem(purl: string): string {
+  const match = /^pkg:([^/]+)\//i.exec(purl.trim());
+  return match ? match[1].toLocaleLowerCase() : "";
+}
+
+export function vulnerabilitySource(id: string): VulnerabilitySource {
+  return /^CVE-\d{4}-\d{4,}$/i.test(id.trim()) ? "CVE" : "OSV";
+}
+
+export function canonicalVulnerabilityId(id: string): string {
+  const trimmed = id.trim();
+  return /^CVE-\d{4}-\d{4,}$/i.test(trimmed) ? trimmed.toUpperCase() : trimmed;
+}
+
+function worstSeverity(a: Severity, b: Severity): Severity {
+  return severities.indexOf(a) <= severities.indexOf(b) ? a : b;
+}
+
+export function enrichImportFindings(details: ImportDetails): ScopeFinding[] {
+  if (details.state !== "scanned" || !details.findings.length) return [];
+  const index = componentIndex(details.inventory);
+  return details.findings.map(finding => {
+    const comp = finding.componentId ? index.byId.get(finding.componentId) : undefined;
+    const depth = comp ? index.depth.get(comp.id) : undefined;
+    const relationship: ComponentRelationship = !comp
+      ? "unassigned"
+      : depth === 0
+      ? "root"
+      : depth === 1
+      ? "direct"
+      : depth !== undefined
+      ? "transitive"
+      : index.incoming.has(comp.id) || index.outgoing.has(comp.id)
+      ? "linked"
+      : "unknown";
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of [...(comp?.paths ?? []), finding.path]) {
+      if (!candidate || seen.has(candidate)) continue;
+      seen.add(candidate);
+      paths.push(candidate);
+    }
+    return {
+      ...finding,
+      componentId: comp ? comp.id : null,
+      package: finding.package || comp?.name || "",
+      version: finding.version || comp?.version || "",
+      purl: comp?.purl ?? "",
+      paths,
+      relationship,
+      nodeId: details.nodeId,
+      importId: details.id,
+      finishedAt: details.finishedAt,
+    };
+  });
+}
+
+export function filterScopeFindings(
+  findings: readonly ScopeFinding[],
+  filters: FindingFilters,
+  nodeNames?: Map<string, string>,
+): ScopeFinding[] {
+  const q = (filters.query ?? "").trim().toLocaleLowerCase();
+  return findings.filter(item => {
+    if (filters.severity && item.severity !== filters.severity) return false;
+    const hasFix = Boolean(item.fixedVersion.trim());
+    if (filters.fixStatus === "fixed" && !hasFix) return false;
+    if (filters.fixStatus === "unfixed" && hasFix) return false;
+    const ecosystem = purlEcosystem(item.purl);
+    if (filters.ecosystem === "__unknown__" && ecosystem) return false;
+    if (filters.ecosystem && filters.ecosystem !== "__unknown__" && ecosystem !== filters.ecosystem) return false;
+    if (filters.source && vulnerabilitySource(item.id) !== filters.source) return false;
+    if (q) {
+      const nodeName = nodeNames?.get(item.nodeId) ?? "";
+      const haystack = `${item.id} ${item.package} ${item.version} ${item.title} ${ecosystem} ${nodeName} ${item.paths.join(" ")}`.toLocaleLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export function groupVulnerabilities(findings: readonly ScopeFinding[]): VulnerabilityGroup[] {
+  const groups = new Map<string, {
+    id: string;
+    source: VulnerabilitySource;
+    severity: Severity;
+    title: string;
+    occurrences: ScopeFinding[];
+    packages: Map<string, { package: string; version: string; ecosystem: string }>;
+    nodeIds: Set<string>;
+    ecosystems: Set<string>;
+    fixedVersions: Set<string>;
+  }>();
+  for (const item of findings) {
+    const id = canonicalVulnerabilityId(item.id);
+    const key = id.toUpperCase();
+    const ecosystem = purlEcosystem(item.purl);
+    const fix = item.fixedVersion.trim();
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        id,
+        source: vulnerabilitySource(id),
+        severity: item.severity,
+        title: item.title,
+        occurrences: [],
+        packages: new Map(),
+        nodeIds: new Set(),
+        ecosystems: new Set(),
+        fixedVersions: new Set(),
+      };
+      groups.set(key, group);
+    } else {
+      group.severity = worstSeverity(group.severity, item.severity);
+      if (!group.title && item.title) group.title = item.title;
+    }
+    group.occurrences.push(item);
+    const pkgKey = `${ecosystem}\0${item.package}\0${item.version}`;
+    if (!group.packages.has(pkgKey)) {
+      group.packages.set(pkgKey, { package: item.package, version: item.version, ecosystem });
+    }
+    group.nodeIds.add(item.nodeId);
+    if (ecosystem) group.ecosystems.add(ecosystem);
+    if (fix) group.fixedVersions.add(fix);
+  }
+  return [...groups.values()]
+    .map(group => {
+      const fixedVersions = [...group.fixedVersions].sort((a, b) => a.localeCompare(b));
+      return {
+        id: group.id,
+        source: group.source,
+        severity: group.severity,
+        title: group.title,
+        occurrences: group.occurrences,
+        packages: [...group.packages.values()],
+        nodeIds: [...group.nodeIds],
+        ecosystems: [...group.ecosystems].sort((a, b) => a.localeCompare(b)),
+        fixedVersions,
+        hasFix: fixedVersions.length > 0,
+      };
+    })
+    .sort((a, b) => severities.indexOf(a.severity) - severities.indexOf(b.severity) || a.id.localeCompare(b.id));
+}
+
+export function groupAffectedPackages(findings: readonly ScopeFinding[]): AffectedPackageGroup[] {
+  const groups = new Map<string, {
+    key: string;
+    package: string;
+    version: string;
+    ecosystem: string;
+    severity: Severity;
+    findings: ScopeFinding[];
+    vulnerabilities: Map<string, { id: string; severity: Severity; source: VulnerabilitySource; title: string; fixedVersion: string }>;
+    nodeIds: Set<string>;
+    fixedVersions: Set<string>;
+  }>();
+  for (const item of findings) {
+    const ecosystem = purlEcosystem(item.purl);
+    const key = `${ecosystem}\0${item.package}\0${item.version}`;
+    const id = canonicalVulnerabilityId(item.id);
+    const vulnKey = id.toUpperCase();
+    const fix = item.fixedVersion.trim();
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        package: item.package,
+        version: item.version,
+        ecosystem,
+        severity: item.severity,
+        findings: [],
+        vulnerabilities: new Map(),
+        nodeIds: new Set(),
+        fixedVersions: new Set(),
+      };
+      groups.set(key, group);
+    } else {
+      group.severity = worstSeverity(group.severity, item.severity);
+    }
+    group.findings.push(item);
+    group.nodeIds.add(item.nodeId);
+    if (fix) group.fixedVersions.add(fix);
+    const prev = group.vulnerabilities.get(vulnKey);
+    if (!prev) {
+      group.vulnerabilities.set(vulnKey, {
+        id,
+        severity: item.severity,
+        source: vulnerabilitySource(id),
+        title: item.title,
+        fixedVersion: fix,
+      });
+    } else {
+      prev.severity = worstSeverity(prev.severity, item.severity);
+      if (!prev.title && item.title) prev.title = item.title;
+      if (!prev.fixedVersion && fix) prev.fixedVersion = fix;
+    }
+  }
+  return [...groups.values()]
+    .map(group => {
+      const vulnerabilities = [...group.vulnerabilities.values()].sort(
+        (a, b) => severities.indexOf(a.severity) - severities.indexOf(b.severity) || a.id.localeCompare(b.id),
+      );
+      const fixedVersions = [...group.fixedVersions].sort((a, b) => a.localeCompare(b));
+      return {
+        key: group.key,
+        package: group.package,
+        version: group.version,
+        ecosystem: group.ecosystem,
+        severity: group.severity,
+        findings: group.findings,
+        vulnerabilities,
+        nodeIds: [...group.nodeIds],
+        fixedVersions,
+        hasFix: fixedVersions.length > 0,
+      };
+    })
+    .sort((a, b) =>
+      severities.indexOf(a.severity) - severities.indexOf(b.severity)
+      || b.vulnerabilities.length - a.vulnerabilities.length
+      || a.package.localeCompare(b.package)
+      || a.version.localeCompare(b.version),
+    );
+}
+
+export function severityCounts(items: readonly { severity: Severity }[]): Map<Severity, number> {
+  const counts = new Map<Severity, number>();
+  for (const item of items) counts.set(item.severity, (counts.get(item.severity) ?? 0) + 1);
+  return counts;
 }

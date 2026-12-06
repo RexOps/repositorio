@@ -214,6 +214,20 @@ is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'k8s_api SBOM sca
 $t->post_ok("$path/imports?target=$k8s_web&filename=web.cdx.json" => $upload => $bom)->status_is(202);
 is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'k8s_web SBOM scanned before cascade deletion';
 
+# Aggregated scope findings endpoint: system aggregates child services, includes OSV/GHSA IDs and PURL metadata.
+$t->get_ok("$path/findings")->status_is(401);
+$t->get_ok("$path/findings?node=abc" => $auth)->status_is(400);
+$t->get_ok("$path/findings?node=999999" => $auth)->status_is(404);
+$t->get_ok("$path/findings?node=$worker1" => $auth)->status_is(200);
+my $worker_findings = $t->tx->res->json->{findings};
+is scalar(@$worker_findings), 2, 'system findings aggregate scanned child services';
+is $worker_findings->[0]->{purl}, 'pkg:npm/example@1.0.0', 'finding includes component purl';
+is $worker_findings->[0]->{relationship}, 'unknown', 'finding includes dependency relationship';
+$t->get_ok("$path/findings?node=$k8s_api" => $auth)->status_is(200);
+is scalar(@{$t->tx->res->json->{findings}}), 1, 'service findings return only that service';
+$t->get_ok("$path/findings" => $auth)->status_is(200);
+ok scalar(@{$t->tx->res->json->{findings}}) >= 2, 'global findings include scanned infrastructure targets';
+
 $t->delete_ok("$path/nodes/$k8s_api" => $auth)->status_is(204);
 is $db->infrastructure->node($k8s_api), undef, 'leaf service node removed';
 $t->delete_ok("$path/nodes/$worker1?cascade=1" => $auth)->status_is(204);

@@ -325,6 +325,116 @@ sub import_details {
   return $row;
 }
 
+sub _enrich_findings {
+  my ($findings, $inventory, $meta) = @_;
+  $inventory //= {};
+  $meta //= {};
+  my (%by_id, %outgoing, %incoming, %depth);
+  for my $item (@{$inventory->{components} // []}) {
+    $by_id{$item->{id}} = $item if defined $item->{id};
+  }
+  for my $edge (@{$inventory->{dependencies} // []}) {
+    next unless ref($edge) eq 'ARRAY' && @$edge >= 2;
+    my ($from, $to) = @$edge;
+    next unless defined $from && defined $to;
+    push @{$outgoing{$from}}, $to;
+    $incoming{$to} = 1;
+  }
+  my @queue = grep { defined $_ } @{$inventory->{roots} // []};
+  $depth{$_} = 0 for @queue;
+  for (my $i = 0; $i < @queue; $i++) {
+    my $id = $queue[$i];
+    for my $child (@{$outgoing{$id} // []}) {
+      next if exists $depth{$child};
+      $depth{$child} = $depth{$id} + 1;
+      push @queue, $child;
+    }
+  }
+  my @enriched;
+  for my $finding (@{$findings // []}) {
+    my $cid = $finding->{componentId};
+    my $comp = defined($cid) && length($cid) ? $by_id{$cid} : undef;
+    my $relationship = !$comp ? 'unassigned'
+      : !exists($depth{$cid}) ? (($incoming{$cid} || $outgoing{$cid}) ? 'linked' : 'unknown')
+      : $depth{$cid} == 0 ? 'root'
+      : $depth{$cid} == 1 ? 'direct'
+      : 'transitive';
+    my (%seen_path, @paths);
+    for my $path (@{$comp ? ($comp->{paths} // []) : []}, $finding->{path}) {
+      next unless defined($path) && length($path);
+      push @paths, $path unless $seen_path{$path}++;
+    }
+    push @enriched, {
+      id           => $finding->{id},
+      severity     => $finding->{severity} // 'UNKNOWN',
+      componentId  => $comp ? $cid : undef,
+      package      => $finding->{package} // ($comp ? ($comp->{name} // '') : ''),
+      version      => $finding->{version} // ($comp ? ($comp->{version} // '') : ''),
+      fixedVersion => $finding->{fixedVersion} // '',
+      path         => $finding->{path} // '',
+      paths        => \@paths,
+      purl         => $comp ? ($comp->{purl} // '') : '',
+      relationship => $relationship,
+      title        => $finding->{title} // '',
+      nodeId       => $meta->{nodeId},
+      importId     => $meta->{importId},
+      finishedAt   => $meta->{finishedAt},
+    };
+  }
+  return @enriched;
+}
+
+sub scope_findings {
+  my ($self, $node_id) = @_;
+  my $dbh = $self->{dbh};
+  my $rows;
+  if (defined $node_id) {
+    return unless $self->node($node_id);
+    $rows = $dbh->selectall_arrayref(qq{
+      WITH RECURSIVE subtree(id) AS (
+        SELECT id FROM repositorio_infrastructure_nodes WHERE id = ?
+        UNION ALL
+        SELECT n.id FROM repositorio_infrastructure_nodes n JOIN subtree s ON n.parent_id = s.id
+      )
+      SELECT DISTINCT ON (i.node_id)
+        i.id::text AS id,
+        i.node_id::text AS "nodeId",
+        $state AS state,
+        to_char(i.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "finishedAt",
+        i.inventory,
+        i.findings
+      FROM repositorio_sbom_imports i
+      JOIN subtree s ON s.id = i.node_id
+      ORDER BY i.node_id, i.id DESC
+    }, {Slice => {}}, $node_id);
+  } else {
+    $rows = $dbh->selectall_arrayref(qq{
+      SELECT DISTINCT ON (i.node_id)
+        i.id::text AS id,
+        i.node_id::text AS "nodeId",
+        $state AS state,
+        to_char(i.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "finishedAt",
+        i.inventory,
+        i.findings
+      FROM repositorio_sbom_imports i
+      ORDER BY i.node_id, i.id DESC
+    }, {Slice => {}});
+  }
+  my @findings;
+  for my $row (@$rows) {
+    next unless ($row->{state} // '') eq 'scanned';
+    my $decoded_findings = $json->decode($row->{findings});
+    next unless ref($decoded_findings) eq 'ARRAY' && @$decoded_findings;
+    my $inventory = $json->decode($row->{inventory});
+    push @findings, _enrich_findings($decoded_findings, $inventory, {
+      nodeId     => $row->{nodeId},
+      importId   => $row->{id},
+      finishedAt => $row->{finishedAt},
+    });
+  }
+  return {findings => \@findings};
+}
+
 sub retry_import {
   my ($self, $id) = @_;
   return $self->{dbh}->selectrow_hashref(qq{

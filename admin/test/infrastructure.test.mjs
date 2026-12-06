@@ -1,6 +1,9 @@
 import { deepEqual, equal } from "node:assert/strict";
 import { test } from "node:test";
-import { componentIndex, outage, scanSummary, uniqueCves } from "../app/infrastruktur/model.ts";
+import {
+  componentIndex, enrichImportFindings, filterScopeFindings, groupAffectedPackages,
+  groupVulnerabilities, outage, purlEcosystem, scanSummary, uniqueCves, vulnerabilitySource,
+} from "../app/infrastruktur/model.ts";
 
 const service = (id, parentId = "system") => ({ id, parentId, kind: "service", environment: null, name: id });
 const system = { id: "system", kind: "system", name: "System", parentId: "team", environment: "Produktion" };
@@ -43,4 +46,75 @@ test("uses explicit dependencies and roots without assigning a missing relation"
   equal(index.depth.get("b"), 2);
   equal(index.depth.get("unlinked"), undefined);
   deepEqual(index.ordered.map(({ id }) => id), ["root", "a", "b", "unlinked"]);
+});
+
+test("extracts PURL ecosystems and distinguishes CVE vs OSV identifiers", () => {
+  equal(purlEcosystem("pkg:golang/golang.org/x/crypto@v0.28.0"), "golang");
+  equal(purlEcosystem("pkg:NPM/tar@6.1.15"), "npm");
+  equal(purlEcosystem(""), "");
+  equal(vulnerabilitySource("CVE-2024-45337"), "CVE");
+  equal(vulnerabilitySource("GHSA-7rjr-3q55-vv33"), "OSV");
+});
+
+test("enriches, filters, and groups scope findings by vulnerability and by package", () => {
+  const detailsA = {
+    id: "1", nodeId: "9", filename: "a.cdx.json", format: "CycloneDX", digest: "aa", artifact: "a:1",
+    state: "scanned", message: null, packageCount: 2, fileCount: 1,
+    createdAt: "2026-12-05T08:40:00Z", finishedAt: "2026-12-05T08:42:00Z",
+    inventory: {
+      roots: ["root"],
+      dependencies: [["root", "crypto"]],
+      components: [
+        { id: "root", name: "a", group: "", version: "1", purl: "pkg:golang/a@1", kind: "artifact", paths: [] },
+        { id: "crypto", name: "golang.org/x/crypto", group: "", version: "0.28.0", purl: "pkg:golang/golang.org/x/crypto@v0.28.0", kind: "package", paths: ["go.mod"] },
+      ],
+    },
+    findings: [
+      { id: "cve-2024-45337", severity: "CRITICAL", componentId: "crypto", package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "", title: "SSH bypass" },
+      { id: "GHSA-7rjr-3q55-vv33", severity: "HIGH", componentId: null, package: "legacy-lib", version: "1.0.0", fixedVersion: "", path: "/opt/legacy.jar", title: "Legacy issue" },
+    ],
+  };
+  const detailsB = {
+    id: "2", nodeId: "10", filename: "b.cdx.json", format: "CycloneDX", digest: "bb", artifact: "b:1",
+    state: "scanned", message: null, packageCount: 2, fileCount: 1,
+    createdAt: "2026-12-05T08:45:00Z", finishedAt: "2026-12-05T08:46:00Z",
+    inventory: {
+      roots: ["root"],
+      dependencies: [["root", "mid"], ["mid", "crypto"]],
+      components: [
+        { id: "root", name: "b", group: "", version: "1", purl: "pkg:golang/b@1", kind: "artifact", paths: [] },
+        { id: "mid", name: "mid", group: "", version: "1", purl: "pkg:golang/mid@1", kind: "package", paths: [] },
+        { id: "crypto", name: "golang.org/x/crypto", group: "", version: "0.28.0", purl: "pkg:golang/golang.org/x/crypto@v0.28.0", kind: "package", paths: ["sub/go.mod"] },
+      ],
+    },
+    findings: [
+      { id: "CVE-2024-45337", severity: "HIGH", componentId: "crypto", package: "golang.org/x/crypto", version: "0.28.0", fixedVersion: "0.31.0", path: "", title: "" },
+    ],
+  };
+
+  const enriched = [...enrichImportFindings(detailsA), ...enrichImportFindings(detailsB)];
+  equal(enriched[0].relationship, "direct");
+  equal(enriched[1].relationship, "unassigned");
+  deepEqual(enriched[1].paths, ["/opt/legacy.jar"]);
+  equal(enriched[2].relationship, "transitive");
+
+  const nodeNames = new Map([["9", "checkout-api"], ["10", "catalog-api"]]);
+  equal(filterScopeFindings(enriched, { severity: "CRITICAL" }, nodeNames).length, 1);
+  equal(filterScopeFindings(enriched, { fixStatus: "unfixed" }, nodeNames).length, 1);
+  equal(filterScopeFindings(enriched, { fixStatus: "fixed", ecosystem: "golang", source: "CVE" }, nodeNames).length, 2);
+  equal(filterScopeFindings(enriched, { ecosystem: "__unknown__", source: "OSV" }, nodeNames).length, 1);
+  equal(filterScopeFindings(enriched, { query: "catalog-api" }, nodeNames).length, 1);
+
+  const byVuln = groupVulnerabilities(enriched);
+  equal(byVuln.length, 2);
+  equal(byVuln[0].id, "CVE-2024-45337");
+  equal(byVuln[0].severity, "CRITICAL");
+  deepEqual(byVuln[0].nodeIds, ["9", "10"]);
+  deepEqual(byVuln[0].fixedVersions, ["0.31.0"]);
+
+  const byPkg = groupAffectedPackages(enriched);
+  equal(byPkg.length, 2);
+  equal(byPkg[0].package, "golang.org/x/crypto");
+  deepEqual(byPkg[0].nodeIds, ["9", "10"]);
+  equal(byPkg[0].vulnerabilities.length, 1);
 });
