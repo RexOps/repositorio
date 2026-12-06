@@ -59,6 +59,7 @@ sub startup {
       $admin->get('/infrastructure')->to('infrastructure#overview');
       $admin->post('/infrastructure/nodes')->to('infrastructure#save_node');
       $admin->put('/infrastructure/nodes/:id')->to('infrastructure#save_node');
+      $admin->delete('/infrastructure/nodes/:id')->to('infrastructure#delete_node');
       $admin->put('/infrastructure/nodes/:id/position')->to('infrastructure#save_position');
       $admin->post('/infrastructure/links')->to('infrastructure#save_link');
       $admin->put('/infrastructure/links/:id')->to('infrastructure#save_link');

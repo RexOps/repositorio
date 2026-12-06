@@ -172,4 +172,53 @@ $t->put_ok("$path/nodes/$standalone" => $auth => json => {name => 'docker-redis'
 $t->put_ok("$path/nodes/$standalone" => $auth => json => {name => 'docker-redis', parentId => ''})
   ->status_is(200)->json_is('/parentId', undef);
 
+# externalId lifecycle and validation
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'group', name => 'Cluster K8s', parentId => undef, externalId => "bad\ncontrol"})
+  ->status_is(400);
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'group', name => 'Cluster K8s', parentId => undef, externalId => ('x' x 256)})
+  ->status_is(400);
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'group', name => 'Cluster K8s', parentId => undef, externalId => 'k8s:prod:group'})
+  ->status_is(201)->json_is('/externalId', 'k8s:prod:group');
+my $k8s_group = $t->tx->res->json->{id};
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'system', name => 'worker-1', parentId => $k8s_group, externalId => 'k8s:prod:group'})
+  ->status_is(409);
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'system', name => 'worker-1', parentId => $k8s_group, externalId => 'k8s:prod:node:worker-1'})
+  ->status_is(201)->json_is('/externalId', 'k8s:prod:node:worker-1');
+my $worker1 = $t->tx->res->json->{id};
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'service', name => 'prod/api', parentId => $worker1, externalId => 'k8s:prod:svc:api'})
+  ->status_is(201);
+my $k8s_api = $t->tx->res->json->{id};
+$t->post_ok("$path/nodes" => $auth => json => {kind => 'service', name => 'prod/web', parentId => $worker1, externalId => 'k8s:prod:svc:web'})
+  ->status_is(201);
+my $k8s_web = $t->tx->res->json->{id};
+
+# Omitting externalId on PUT preserves it; empty string clears it.
+$t->put_ok("$path/nodes/$worker1" => $auth => json => {name => 'worker-01', parentId => $k8s_group, environment => 'Staging'})
+  ->status_is(200)->json_is('/externalId', 'k8s:prod:node:worker-1');
+$t->put_ok("$path/nodes/$worker1" => $auth => json => {name => 'worker-01', parentId => $k8s_group, environment => 'Staging', externalId => ''})
+  ->status_is(200)->json_is('/externalId', undef);
+
+# DELETE /infrastructure/nodes/:id validation, conflict protection, and cascade cleanup
+$t->delete_ok("$path/nodes/$k8s_api")->status_is(401);
+$t->delete_ok("$path/nodes/abc" => $auth)->status_is(400);
+$t->delete_ok("$path/nodes/999999" => $auth)->status_is(404);
+$t->delete_ok("$path/nodes/$worker1" => $auth)->status_is(409);
+$t->delete_ok("$path/nodes/$k8s_group" => $auth)->status_is(409);
+
+# Attach link and SBOM import to k8s_api and k8s_web, then verify leaf delete + cascade delete.
+$t->post_ok("$path/links" => $auth => json => {sourceId => $k8s_api, targetId => $k8s_web, relationship => 'calls', impact => 'required'})
+  ->status_is(200);
+$t->post_ok("$path/imports?target=$k8s_api&filename=api.cdx.json" => $upload => $bom)->status_is(202);
+is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'k8s_api SBOM scanned before deletion';
+$t->post_ok("$path/imports?target=$k8s_web&filename=web.cdx.json" => $upload => $bom)->status_is(202);
+is wait_for_scan($t->tx->res->json->{id})->{state}, 'scanned', 'k8s_web SBOM scanned before cascade deletion';
+
+$t->delete_ok("$path/nodes/$k8s_api" => $auth)->status_is(204);
+is $db->infrastructure->node($k8s_api), undef, 'leaf service node removed';
+$t->delete_ok("$path/nodes/$worker1?cascade=1" => $auth)->status_is(204);
+is $db->infrastructure->node($worker1), undef, 'system node removed with cascade';
+is $db->infrastructure->node($k8s_web), undef, 'child service node removed with cascade';
+$t->delete_ok("$path/nodes/$k8s_group" => $auth)->status_is(204);
+is $db->infrastructure->node($k8s_group), undef, 'empty group node removed';
+
 done_testing;

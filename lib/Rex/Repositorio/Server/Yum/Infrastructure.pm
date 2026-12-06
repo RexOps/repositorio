@@ -49,9 +49,35 @@ sub save_node {
       $environment = _label($data->{environment} // 'Produktion', 60);
       return $self->_error(400, 'Gib eine gültige Umgebung an.') unless defined $environment;
     }
-    my $node = $store->save_node($id, $kind, $parent, $name, $environment);
-    return $self->_error(409, 'Dieser Name wird auf derselben Ebene bereits verwendet.') unless $node;
+    my $external_id;
+    if (exists $data->{externalId}) {
+      if (!defined($data->{externalId}) || (!ref($data->{externalId}) && $data->{externalId} eq '')) {
+        $external_id = undef;
+      } else {
+        $external_id = _label($data->{externalId}, 255);
+        return $self->_error(400, 'Gib eine gültige externe Kennung an.') unless defined $external_id;
+      }
+    } elsif ($existing) {
+      $external_id = $existing->{externalId};
+    }
+    my $node = $store->save_node($id, $kind, $parent, $name, $environment, $external_id);
+    return $self->_error(409, 'Dieser Name oder diese externe Kennung wird bereits verwendet.') unless $node;
     return $self->render(status => (defined($id) ? 200 : 201), json => $node);
+  });
+}
+
+sub delete_node {
+  my ($self) = @_;
+  return $self->_with_session(sub {
+    my $store = shift->infrastructure;
+    my $id = $self->stash('id');
+    return $self->_error(400, 'Ungültiger Eintrag.') unless _id($id);
+    my $cascade_param = $self->param('cascade') // '';
+    my $cascade = $cascade_param =~ /\A(?:1|true)\z/i ? 1 : 0;
+    my $result = $store->delete_node($id, $cascade);
+    return $self->_error(404, 'Eintrag nicht gefunden.') if $result eq 'not_found';
+    return $self->_error(409, 'Der Eintrag enthält noch untergeordnete Einträge.') if $result eq 'has_children';
+    return $self->rendered(204);
   });
 }
 

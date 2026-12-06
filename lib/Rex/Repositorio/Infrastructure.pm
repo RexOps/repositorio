@@ -5,6 +5,7 @@ use warnings;
 use JSON::XS ();
 use Digest::SHA 'sha256_hex';
 use MIME::Base64 qw(encode_base64 decode_base64);
+use Try::Tiny;
 
 # VERSION
 
@@ -15,7 +16,7 @@ my $fields = qq{id::text, node_id::text AS "nodeId", filename, format, digest, a
   package_count AS "packageCount", file_count AS "fileCount", $state AS state, message,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt",
   to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "finishedAt"};
-my $node_fields = 'id::text, kind, parent_id::text AS "parentId", name, environment, position_x AS "positionX", position_y AS "positionY"';
+my $node_fields = 'id::text, kind, parent_id::text AS "parentId", name, environment, position_x AS "positionX", position_y AS "positionY", external_id AS "externalId"';
 my $link_fields = 'id::text, source_id::text AS "sourceId", target_id::text AS "targetId", relationship, impact';
 
 sub new { return bless {dbh => $_[1]}, $_[0] }
@@ -91,7 +92,8 @@ sub initialize {
   $dbh->do(q{
     ALTER TABLE repositorio_infrastructure_nodes
       ADD COLUMN IF NOT EXISTS position_x integer,
-      ADD COLUMN IF NOT EXISTS position_y integer
+      ADD COLUMN IF NOT EXISTS position_y integer,
+      ADD COLUMN IF NOT EXISTS external_id text
   });
   $dbh->do(q{
     CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_name
@@ -99,6 +101,11 @@ sub initialize {
       COALESCE(parent_id, CASE WHEN kind = 'service' THEN -1::bigint ELSE 0::bigint END),
       lower(name)
     )
+  });
+  $dbh->do(q{
+    CREATE UNIQUE INDEX IF NOT EXISTS repositorio_infrastructure_node_external_id
+    ON repositorio_infrastructure_nodes (external_id)
+    WHERE external_id IS NOT NULL
   });
   $dbh->do(q{
     CREATE TABLE IF NOT EXISTS repositorio_infrastructure_links (
@@ -161,25 +168,72 @@ sub node {
 }
 
 sub save_node {
-  my ($self, $id, $kind, $parent, $name, $environment) = @_;
+  my ($self, $id, $kind, $parent, $name, $environment, $external_id) = @_;
   my $dbh = $self->{dbh};
   my $row;
   return $dbh->selectrow_hashref(qq{
-    INSERT INTO repositorio_infrastructure_nodes (kind, parent_id, name, environment) VALUES (?, ?, ?, ?)
+    INSERT INTO repositorio_infrastructure_nodes (kind, parent_id, name, environment, external_id) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT DO NOTHING RETURNING $node_fields
-  }, undef, $kind, $parent, $name, $environment) unless defined $id;
+  }, undef, $kind, $parent, $name, $environment, $external_id) unless defined $id;
   my $ok = eval {
     $row = $dbh->selectrow_hashref(qq{
-      UPDATE repositorio_infrastructure_nodes SET parent_id = ?, name = ?, environment = ?,
+      UPDATE repositorio_infrastructure_nodes SET parent_id = ?, name = ?, environment = ?, external_id = ?,
         position_x = CASE WHEN parent_id IS NOT DISTINCT FROM CAST(? AS bigint) THEN position_x END,
         position_y = CASE WHEN parent_id IS NOT DISTINCT FROM CAST(? AS bigint) THEN position_y END
       WHERE id = ? RETURNING $node_fields
-    }, undef, $parent, $name, $environment, $parent, $parent, $id);
+    }, undef, $parent, $name, $environment, $external_id, $parent, $parent, $id);
     1;
   };
   return $row if $ok;
   return if ($dbh->state // '') eq '23505';
   die $@;
+}
+
+sub delete_node {
+  my ($self, $id, $cascade) = @_;
+  my $dbh = $self->{dbh};
+  $dbh->begin_work;
+  return try {
+    my ($exists) = $dbh->selectrow_array(
+      'SELECT 1 FROM repositorio_infrastructure_nodes WHERE id = ? FOR UPDATE',
+      undef, $id,
+    );
+    unless ($exists) {
+      $dbh->rollback;
+      return 'not_found';
+    }
+    my $ids = $dbh->selectcol_arrayref(q{
+      WITH RECURSIVE subtree(id, depth) AS (
+        SELECT id, 0 FROM repositorio_infrastructure_nodes WHERE id = ?
+        UNION ALL
+        SELECT n.id, s.depth + 1
+          FROM repositorio_infrastructure_nodes n
+          JOIN subtree s ON n.parent_id = s.id
+      )
+      SELECT id::text FROM subtree ORDER BY depth DESC, id DESC
+    }, undef, $id);
+    if (@$ids > 1 && !$cascade) {
+      $dbh->rollback;
+      return 'has_children';
+    }
+    my $placeholders = join ', ', ('?') x @$ids;
+    $dbh->do(
+      "DELETE FROM repositorio_infrastructure_links WHERE source_id IN ($placeholders) OR target_id IN ($placeholders)",
+      undef, @$ids, @$ids,
+    );
+    $dbh->do("DELETE FROM repositorio_sbom_imports WHERE node_id IN ($placeholders)", undef, @$ids);
+    for my $target (@$ids) {
+      $dbh->do('DELETE FROM repositorio_infrastructure_nodes WHERE id = ?', undef, $target);
+    }
+    $dbh->commit;
+    return 'deleted';
+  } catch {
+    my $error = $_;
+    my $state = $dbh->state // '';
+    try { $dbh->rollback };
+    return 'has_children' if $state eq '23503';
+    die $error;
+  };
 }
 
 sub save_position {

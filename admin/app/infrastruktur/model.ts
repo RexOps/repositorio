@@ -17,7 +17,7 @@ export const scanLabels: Record<ScanState, string> = {
 
 export type InfraNode = {
   id: string; kind: NodeKind; parentId: string | null; name: string; environment: string | null;
-  positionX?: number | null; positionY?: number | null;
+  positionX?: number | null; positionY?: number | null; externalId?: string | null;
 };
 export type InfraLink = { id: string; sourceId: string; targetId: string; relationship: Relationship; impact: Impact };
 export type Cve = { id: string; severity: Severity };
