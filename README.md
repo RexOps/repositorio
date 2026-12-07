@@ -68,6 +68,18 @@ For Kubernetes environments, the companion project [repositorio-k8s](https://git
 
 It authenticates against Repositorio with an `infrastructure`-scoped JWT API token (including support for automatic token file rotation) and can be deployed via Kustomize or Helm. See the [repositorio-k8s repository](https://github.com/RexOps/repositorio-k8s) for manifests, chart values, and setup instructions.
 
+### Kubernetes Deployment (Helm)
+
+Deploy the Repositorio backend, Next.js Admin UI, PostgreSQL (embedded `StatefulSet` or external database), and optional Docker/OCI registry with the Helm chart in [charts/repositorio](charts/repositorio/README.md):
+
+```sh
+helm install repositorio oci://ghcr.io/rexops/charts/repositorio \
+  --namespace repositorio \
+  --create-namespace
+```
+
+See [charts/repositorio/README.md](charts/repositorio/README.md) for Ingress/TLS, external PostgreSQL, Trivy cache, and OCI registry configuration details.
+
 ## Development Setup
 
 ### Prerequisites

@@ -1,0 +1,21 @@
+{{- if .Values.registry.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "repositorio.fullname" . }}-registry
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "registry") | nindent 4 }}
+  {{- with .Values.registry.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.registry.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.registry.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "registry") | nindent 4 }}
+{{- end }}

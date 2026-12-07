@@ -1,0 +1,65 @@
+{{- if and .Values.persistence.repositories.enabled (not .Values.persistence.repositories.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "repositorio.repositoriesPvcName" . }}
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "backend") | nindent 4 }}
+  {{- with .Values.persistence.repositories.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.persistence.repositories.accessModes | nindent 4 }}
+  {{- if .Values.persistence.repositories.storageClass }}
+  storageClassName: {{ .Values.persistence.repositories.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.repositories.size | quote }}
+{{- end }}
+{{- if and .Values.persistence.trivyCache.enabled (not .Values.persistence.trivyCache.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "repositorio.trivyCachePvcName" . }}
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "backend") | nindent 4 }}
+  {{- with .Values.persistence.trivyCache.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.persistence.trivyCache.accessModes | nindent 4 }}
+  {{- if .Values.persistence.trivyCache.storageClass }}
+  storageClassName: {{ .Values.persistence.trivyCache.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.trivyCache.size | quote }}
+{{- end }}
+{{- if and .Values.registry.enabled (eq .Values.registry.persistence.mode "dedicated") (not .Values.registry.persistence.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "repositorio.registry.pvcName" . }}
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "registry") | nindent 4 }}
+  {{- with .Values.registry.persistence.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.registry.persistence.accessModes | nindent 4 }}
+  {{- if .Values.registry.persistence.storageClass }}
+  storageClassName: {{ .Values.registry.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.registry.persistence.size | quote }}
+{{- end }}

@@ -1,0 +1,53 @@
+{{- if .Values.backend.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "repositorio.fullname" . }}-backend
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "backend") | nindent 4 }}
+spec:
+  {{- if .Values.backend.pdb.minAvailable }}
+  minAvailable: {{ .Values.backend.pdb.minAvailable }}
+  {{- else if .Values.backend.pdb.maxUnavailable }}
+  maxUnavailable: {{ .Values.backend.pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "backend") | nindent 6 }}
+{{- end }}
+{{- if .Values.admin.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "repositorio.fullname" . }}-admin
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "admin") | nindent 4 }}
+spec:
+  {{- if .Values.admin.pdb.minAvailable }}
+  minAvailable: {{ .Values.admin.pdb.minAvailable }}
+  {{- else if .Values.admin.pdb.maxUnavailable }}
+  maxUnavailable: {{ .Values.admin.pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "admin") | nindent 6 }}
+{{- end }}
+{{- if and .Values.registry.enabled .Values.registry.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "repositorio.fullname" . }}-registry
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "registry") | nindent 4 }}
+spec:
+  {{- if .Values.registry.pdb.minAvailable }}
+  minAvailable: {{ .Values.registry.pdb.minAvailable }}
+  {{- else if .Values.registry.pdb.maxUnavailable }}
+  maxUnavailable: {{ .Values.registry.pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "registry") | nindent 6 }}
+{{- end }}

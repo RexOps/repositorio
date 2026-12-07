@@ -1,5 +1,6 @@
 .git
 .github
+charts/
 .devenv
 .direnv
 devenv.local.nix
