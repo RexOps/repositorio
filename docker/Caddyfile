@@ -1,0 +1,10 @@
+{$REPOSITORIO_SITE_ADDRESS::80} {
+	@admin path /admin /admin/*
+	handle @admin {
+		reverse_proxy admin:3001
+	}
+
+	handle {
+		reverse_proxy backend:3002
+	}
+}
