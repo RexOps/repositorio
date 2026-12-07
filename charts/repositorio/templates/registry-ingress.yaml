@@ -1,0 +1,36 @@
+{{- if and .Values.registry.enabled .Values.registry.ingress.enabled }}
+{{- $fullName := include "repositorio.fullname" . -}}
+{{- $registryService := printf "%s-registry" $fullName -}}
+{{- $registryPort := .Values.registry.service.port -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $registryService }}
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "registry") | nindent 4 }}
+  {{- with .Values.registry.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.registry.ingress.className }}
+  ingressClassName: {{ .Values.registry.ingress.className | quote }}
+  {{- end }}
+  {{- with .Values.registry.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.registry.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $registryService }}
+                port:
+                  number: {{ $registryPort }}
+    {{- end }}
+{{- end }}

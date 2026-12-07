@@ -7,6 +7,7 @@ README.pod
 ^\.devenv/
 ^\.direnv/
 ^admin/
+^charts/
 ^devenv\.(?:nix|yaml|lock)$
 ^devenv\.local\.(?:nix|yaml)$
 blib

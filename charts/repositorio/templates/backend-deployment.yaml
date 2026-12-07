@@ -1,0 +1,200 @@
+{{- include "repositorio.database.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "repositorio.fullname" . }}-backend
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "backend") | nindent 4 }}
+spec:
+  replicas: {{ .Values.backend.replicaCount }}
+  strategy:
+    {{- include "repositorio.backend.strategy" . | nindent 4 }}
+  selector:
+    matchLabels:
+      {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "backend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "backend") | nindent 8 }}
+        {{- with .Values.backend.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.backend.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "repositorio.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "repositorio.serviceAccountName" . }}
+      {{- with .Values.backend.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: backend
+          image: {{ include "repositorio.image" (dict "global" .Values.global "image" .Values.backend.image "defaultTag" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          {{- with .Values.backend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretDsnKey }}
+            - name: REPOSITORIO_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretDsnKey }}
+            {{- else }}
+            - name: REPOSITORIO_DB_DSN
+              value: {{ include "repositorio.database.dsn" . | quote }}
+            {{- end }}
+            {{- if .Values.postgresql.enabled }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            {{- else if and .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretUserKey }}
+            - name: REPOSITORIO_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretUserKey }}
+            {{- else if .Values.externalDatabase.username }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.externalDatabase.username | quote }}
+            {{- end }}
+            {{- $dbSecret := include "repositorio.database.secretName" . }}
+            {{- if $dbSecret }}
+            - name: REPOSITORIO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecret }}
+                  key: {{ include "repositorio.database.passwordKey" . }}
+            {{- end }}
+            {{- $authSecret := include "repositorio.auth.secretName" . }}
+            {{- if or .Values.auth.jwtSecret .Values.auth.existingSecret }}
+            - name: REPOSITORIO_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecret }}
+                  key: {{ .Values.auth.jwtSecretKey }}
+                  {{- if .Values.auth.existingSecret }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+            {{- if .Values.auth.initialAdmin.username }}
+            - name: REPOSITORIO_ADMIN_USER
+              value: {{ .Values.auth.initialAdmin.username | quote }}
+            {{- if or .Values.auth.initialAdmin.password .Values.auth.existingSecret }}
+            - name: REPOSITORIO_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecret }}
+                  key: {{ .Values.auth.initialAdmin.passwordKey }}
+                  {{- if .Values.auth.existingSecret }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+            {{- end }}
+            - name: REPOSITORIO_LISTEN
+              value: {{ printf "http://0.0.0.0:%d" (int .Values.backend.service.port) | quote }}
+            - name: REPOSITORIO_SERVER_MODE
+              value: {{ .Values.backend.serverMode | quote }}
+            - name: REPOSITORIO_DB_INIT_RETRIES
+              value: {{ .Values.backend.dbInitRetries | quote }}
+            {{- if .Values.backend.trivyPath }}
+            - name: REPOSITORIO_TRIVY
+              value: {{ .Values.backend.trivyPath | quote }}
+            {{- end }}
+            {{- if .Values.config.maxRequestSize }}
+            - name: REPOSITORIO_MAX_REQUEST_SIZE
+              value: {{ .Values.config.maxRequestSize | quote }}
+            {{- end }}
+            {{- if .Values.config.maxSbomUploadSize }}
+            - name: REPOSITORIO_MAX_SBOM_UPLOAD_SIZE
+              value: {{ .Values.config.maxSbomUploadSize | quote }}
+            {{- end }}
+            {{- if .Values.config.loginRateLimit }}
+            - name: REPOSITORIO_LOGIN_RATE_LIMIT
+              value: {{ .Values.config.loginRateLimit | quote }}
+            {{- end }}
+            {{- if .Values.config.loginGlobalRateLimit }}
+            - name: REPOSITORIO_LOGIN_GLOBAL_RATE_LIMIT
+              value: {{ .Values.config.loginGlobalRateLimit | quote }}
+            {{- end }}
+            - name: MOJO_REVERSE_PROXY
+              value: "1"
+            - name: MOJO_LOG_LEVEL
+              value: {{ .Values.backend.logLevel | quote }}
+            {{- with .Values.backend.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.backend.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.backend.service.port }}
+              protocol: TCP
+          {{- if .Values.backend.startupProbe.enabled }}
+          startupProbe:
+            {{- omit .Values.backend.startupProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          {{- if .Values.backend.readinessProbe.enabled }}
+          readinessProbe:
+            {{- omit .Values.backend.readinessProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          {{- if .Values.backend.livenessProbe.enabled }}
+          livenessProbe:
+            {{- omit .Values.backend.livenessProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/rex/repositorio.conf
+              subPath: repositorio.conf
+              readOnly: true
+            - name: repositories
+              mountPath: /data/repositories
+            - name: trivy-cache
+              mountPath: /var/cache/trivy
+            {{- with .Values.backend.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.backend.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "repositorio.fullname" . }}-config
+        - name: repositories
+          {{- if .Values.persistence.repositories.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "repositorio.repositoriesPvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: trivy-cache
+          {{- if .Values.persistence.trivyCache.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "repositorio.trivyCachePvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- with .Values.backend.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.backend.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.backend.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.backend.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

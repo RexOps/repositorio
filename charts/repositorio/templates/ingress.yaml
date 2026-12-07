@@ -1,0 +1,45 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullName := include "repositorio.fullname" . -}}
+{{- $adminService := printf "%s-admin" $fullName -}}
+{{- $backendService := printf "%s-backend" $fullName -}}
+{{- $adminPort := .Values.admin.service.port -}}
+{{- $backendPort := .Values.backend.service.port -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "repositorio.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /admin
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $adminService }}
+                port:
+                  number: {{ $adminPort }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $backendService }}
+                port:
+                  number: {{ $backendPort }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,21 @@
+{{- if .Values.postgresql.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "repositorio.fullname" . }}-postgresql
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "postgresql") | nindent 4 }}
+  {{- with .Values.postgresql.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgresql
+      port: {{ .Values.postgresql.service.port }}
+      targetPort: postgresql
+      protocol: TCP
+  selector:
+    {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "postgresql") | nindent 4 }}
+{{- end }}

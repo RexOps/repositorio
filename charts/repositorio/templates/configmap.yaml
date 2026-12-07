@@ -1,0 +1,33 @@
+{{- include "repositorio.registry.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "repositorio.fullname" . }}-config
+  labels:
+    {{- include "repositorio.labels" . | nindent 4 }}
+data:
+  repositorio.conf: |
+    RepositoryRoot = /data/repositories
+    TagStyle = {{ .Values.config.tagStyle }}
+    DownloadRetryCount = {{ .Values.config.downloadRetryCount }}
+    {{- if .Values.config.downloadTimeout }}
+    DownloadTimeout = {{ .Values.config.downloadTimeout }}
+    {{- end }}
+    {{- if .Values.config.downloadLocalAddress }}
+    DownloadLocalAddress = {{ .Values.config.downloadLocalAddress }}
+    {{- end }}
+    {{- if and .Values.registry.enabled .Values.registry.configureInConf }}
+
+    <Repository {{ .Values.registry.repositoryName }}>
+      local = {{ .Values.registry.localPath }}
+      type = Docker
+      {{- if .Values.registry.auth.enabled }}
+      auth_user = {{ .Values.registry.auth.username }}
+      auth_password_file = /etc/rex/registry-auth/password
+      {{- end }}
+    </Repository>
+    {{- end }}
+    {{- with .Values.config.extraConfig }}
+
+    {{ . | nindent 4 | trim }}
+    {{- end }}

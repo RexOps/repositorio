@@ -1,0 +1,52 @@
+Repositorio has been deployed!
+
+1. Access the Admin UI and Package Repository Backend:
+{{- if .Values.ingress.enabled }}
+{{- $scheme := ternary "https" "http" (gt (len .Values.ingress.tls) 0) }}
+{{- range .Values.ingress.hosts }}
+  - Admin UI:           {{ $scheme }}://{{ .host }}/admin
+  - Package Repository: {{ $scheme }}://{{ .host }}/
+{{- end }}
+{{- if and (eq (len .Values.ingress.tls) 0) .Values.admin.cookieSecure }}
+
+  WARNING: ingress.tls is empty while admin.cookieSecure=true.
+  Browsers will not store Secure session cookies over plain HTTP.
+  Configure TLS or set --set admin.cookieSecure=false for plain HTTP testing.
+{{- end }}
+{{- else }}
+  Forward the services locally with kubectl:
+
+    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "repositorio.fullname" . }}-admin 3001:{{ .Values.admin.service.port }}
+    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "repositorio.fullname" . }}-backend 3002:{{ .Values.backend.service.port }}
+
+  Then open http://127.0.0.1:3001/admin
+  (For local HTTP access without TLS, set --set admin.cookieSecure=false.)
+{{- end }}
+
+2. Create an initial administrator account (if not configured via auth.initialAdmin):
+{{- if .Values.auth.initialAdmin.username }}
+  Configured automatic admin bootstrap for user "{{ .Values.auth.initialAdmin.username }}".
+{{- else }}
+  Run once inside the backend pod:
+
+    kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "repositorio.fullname" . }}-backend -- repositorio --admin-create=admin
+{{- end }}
+
+{{- if .Values.registry.enabled }}
+
+3. Docker / OCI Container Registry ("{{ .Values.registry.repositoryName }}"):
+{{- if .Values.registry.ingress.enabled }}
+{{- $regScheme := ternary "https" "http" (gt (len .Values.registry.ingress.tls) 0) }}
+{{- range .Values.registry.ingress.hosts }}
+  - Registry endpoint: {{ $regScheme }}://{{ .host }}/v2/
+{{- end }}
+{{- else }}
+  - Internal service:  http://{{ include "repositorio.fullname" . }}-registry:{{ .Values.registry.service.port }}/v2/
+{{- end }}
+{{- if eq .Values.registry.persistence.mode "shared" }}
+  - Storage mode:      shared PVC ({{ include "repositorio.registry.pvcName" . }})
+{{- else }}
+  - Storage mode:      dedicated PVC ({{ include "repositorio.registry.pvcName" . }})
+                       Note: Admin UI Container Registry inspection requires shared storage.
+{{- end }}
+{{- end }}

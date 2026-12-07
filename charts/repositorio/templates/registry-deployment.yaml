@@ -1,0 +1,233 @@
+{{- if .Values.registry.enabled }}
+{{- include "repositorio.database.validate" . -}}
+{{- include "repositorio.registry.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "repositorio.fullname" . }}-registry
+  labels:
+    {{- include "repositorio.componentLabels" (dict "context" . "component" "registry") | nindent 4 }}
+spec:
+  replicas: {{ .Values.registry.replicaCount }}
+  strategy:
+    {{- include "repositorio.registry.strategy" . | nindent 4 }}
+  selector:
+    matchLabels:
+      {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "registry") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "repositorio.componentSelectorLabels" (dict "context" . "component" "registry") | nindent 8 }}
+        {{- with .Values.registry.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.registry.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "repositorio.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "repositorio.serviceAccountName" . }}
+      {{- with .Values.registry.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: init-registry
+          image: {{ include "repositorio.registryImage" . | quote }}
+          imagePullPolicy: {{ .Values.registry.image.pullPolicy | default .Values.backend.image.pullPolicy }}
+          {{- with .Values.registry.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              attempt=0
+              max_attempts="${REPOSITORIO_DB_INIT_RETRIES:-60}"
+              until repositorio --db-init >/dev/null 2>&1; do
+                attempt=$((attempt + 1))
+                if [ "$attempt" -ge "$max_attempts" ]; then
+                  echo "Database initialization failed after ${max_attempts} attempts:" >&2
+                  repositorio --db-init
+                  exit 1
+                fi
+                sleep 1
+              done
+              {{- if .Values.registry.configureInConf }}
+              repositorio --db-import
+              {{- end }}
+              repositorio --repo={{ .Values.registry.repositoryName | quote }} --init
+          env:
+            {{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretDsnKey }}
+            - name: REPOSITORIO_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretDsnKey }}
+            {{- else }}
+            - name: REPOSITORIO_DB_DSN
+              value: {{ include "repositorio.database.dsn" . | quote }}
+            {{- end }}
+            {{- if .Values.postgresql.enabled }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            {{- else if and .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretUserKey }}
+            - name: REPOSITORIO_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretUserKey }}
+            {{- else if .Values.externalDatabase.username }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.externalDatabase.username | quote }}
+            {{- end }}
+            {{- $dbSecret := include "repositorio.database.secretName" . }}
+            {{- if $dbSecret }}
+            - name: REPOSITORIO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecret }}
+                  key: {{ include "repositorio.database.passwordKey" . }}
+            {{- end }}
+            - name: REPOSITORIO_DB_INIT_RETRIES
+              value: {{ .Values.registry.dbInitRetries | quote }}
+            - name: MOJO_LOG_LEVEL
+              value: {{ .Values.registry.logLevel | quote }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/rex/repositorio.conf
+              subPath: repositorio.conf
+              readOnly: true
+            - name: repositories
+              mountPath: /data/repositories
+      containers:
+        - name: registry
+          image: {{ include "repositorio.registryImage" . | quote }}
+          imagePullPolicy: {{ .Values.registry.image.pullPolicy | default .Values.backend.image.pullPolicy }}
+          {{- with .Values.registry.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - --repo={{ .Values.registry.repositoryName }}
+            - --server
+            - {{ .Values.registry.serverMode | quote }}
+            - --
+            - --listen
+            - {{ printf "http://0.0.0.0:%d" (int .Values.registry.service.port) | quote }}
+          env:
+            {{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretDsnKey }}
+            - name: REPOSITORIO_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretDsnKey }}
+            {{- else }}
+            - name: REPOSITORIO_DB_DSN
+              value: {{ include "repositorio.database.dsn" . | quote }}
+            {{- end }}
+            {{- if .Values.postgresql.enabled }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            {{- else if and .Values.externalDatabase.existingSecret .Values.externalDatabase.existingSecretUserKey }}
+            - name: REPOSITORIO_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretUserKey }}
+            {{- else if .Values.externalDatabase.username }}
+            - name: REPOSITORIO_DB_USER
+              value: {{ .Values.externalDatabase.username | quote }}
+            {{- end }}
+            {{- $dbSecret := include "repositorio.database.secretName" . }}
+            {{- if $dbSecret }}
+            - name: REPOSITORIO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecret }}
+                  key: {{ include "repositorio.database.passwordKey" . }}
+            {{- end }}
+            {{- if .Values.registry.maxUploadSize }}
+            - name: REPOSITORIO_REGISTRY_MAX_UPLOAD_SIZE
+              value: {{ .Values.registry.maxUploadSize | quote }}
+            {{- end }}
+            - name: MOJO_REVERSE_PROXY
+              value: "1"
+            - name: MOJO_LOG_LEVEL
+              value: {{ .Values.registry.logLevel | quote }}
+            {{- with .Values.registry.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.registry.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.registry.service.port }}
+              protocol: TCP
+          {{- if .Values.registry.startupProbe.enabled }}
+          startupProbe:
+            {{- omit .Values.registry.startupProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          {{- if .Values.registry.readinessProbe.enabled }}
+          readinessProbe:
+            {{- omit .Values.registry.readinessProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          {{- if .Values.registry.livenessProbe.enabled }}
+          livenessProbe:
+            {{- omit .Values.registry.livenessProbe "enabled" | toYaml | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/rex/repositorio.conf
+              subPath: repositorio.conf
+              readOnly: true
+            - name: repositories
+              mountPath: /data/repositories
+            {{- if .Values.registry.auth.enabled }}
+            - name: registry-auth
+              mountPath: /etc/rex/registry-auth
+              readOnly: true
+            {{- end }}
+          {{- with .Values.registry.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "repositorio.fullname" . }}-config
+        - name: repositories
+          {{- if or (and (eq .Values.registry.persistence.mode "shared") .Values.persistence.repositories.enabled) (eq .Values.registry.persistence.mode "dedicated") }}
+          persistentVolumeClaim:
+            claimName: {{ include "repositorio.registry.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.registry.auth.enabled }}
+        - name: registry-auth
+          secret:
+            secretName: {{ include "repositorio.registry.secretName" . }}
+            defaultMode: 256
+            items:
+              - key: {{ ternary (.Values.registry.auth.existingSecretPasswordKey | default "password") "password" (not (empty .Values.registry.auth.existingSecret)) }}
+                path: password
+        {{- end }}
+      {{- with .Values.registry.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.registry.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.registry.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

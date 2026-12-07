@@ -1,0 +1,22 @@
+apiVersion: v2
+name: repositorio
+description: Linux package repository mirroring, snapshots, OCI registry, errata/SBOM backend, and Admin web UI
+type: application
+version: 0.1.0
+appVersion: "1.2.0"
+home: https://github.com/RexOps/repositorio
+sources:
+  - https://github.com/RexOps/repositorio
+keywords:
+  - repositorio
+  - apt
+  - yum
+  - rpm
+  - mirror
+  - oci
+  - registry
+  - sbom
+  - cve
+maintainers:
+  - name: Jan Gehring
+    email: jfried@rexify.org

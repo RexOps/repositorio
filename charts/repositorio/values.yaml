@@ -1,0 +1,510 @@
+# Default values for repositorio.
+# This is a YAML-formatted file.
+
+global:
+  # -- Override the container image registry for all chart images (backend, admin, registry, postgresql)
+  imageRegistry: ""
+  # -- Override the image tag for Repositorio images (backend, admin, registry)
+  imageTag: ""
+  # -- Global image pull secrets
+  imagePullSecrets: []
+
+# -- Partially override the chart name
+nameOverride: ""
+# -- Fully override the release name
+fullnameOverride: ""
+
+# -- Release-level image pull secrets (merged with global.imagePullSecrets)
+imagePullSecrets: []
+
+serviceAccount:
+  # -- Create a ServiceAccount for Repositorio workloads
+  create: true
+  # -- Custom ServiceAccount name (defaults to release fullname)
+  name: ""
+  # -- Annotations to add to the ServiceAccount
+  annotations: {}
+  # -- Automatically mount API credentials into pods
+  automountServiceAccountToken: false
+
+# ------------------------------------------------------------------------------
+# Repositorio Backend Configuration (/etc/rex/repositorio.conf)
+# ------------------------------------------------------------------------------
+config:
+  # -- Directory layout for tags/snapshots: TopDir or BottomDir
+  tagStyle: TopDir
+  # -- Number of retries for failed upstream downloads
+  downloadRetryCount: 3
+  # -- Optional global download inactivity timeout in seconds
+  downloadTimeout: ""
+  # -- Optional local bind address for outbound downloads
+  downloadLocalAddress: ""
+  # -- Optional max HTTP request size in bytes (REPOSITORIO_MAX_REQUEST_SIZE)
+  maxRequestSize: ""
+  # -- Optional max SBOM upload size in bytes (REPOSITORIO_MAX_SBOM_UPLOAD_SIZE)
+  maxSbomUploadSize: ""
+  # -- Optional per-IP login rate limit (REPOSITORIO_LOGIN_RATE_LIMIT)
+  loginRateLimit: ""
+  # -- Optional global login rate limit (REPOSITORIO_LOGIN_GLOBAL_RATE_LIMIT)
+  loginGlobalRateLimit: ""
+  # -- Additional raw lines appended to /etc/rex/repositorio.conf
+  extraConfig: ""
+
+# ------------------------------------------------------------------------------
+# Authentication & Initial Admin Bootstrap
+# ------------------------------------------------------------------------------
+auth:
+  # -- Existing Secret containing jwtSecret and/or initial admin password
+  existingSecret: ""
+  # -- Explicit HS256 JWT secret (>= 32 bytes). Auto-generated in PostgreSQL if empty.
+  jwtSecret: ""
+  # -- Key in existingSecret (or chart secret) for the JWT secret
+  jwtSecretKey: jwt-secret
+  initialAdmin:
+    # -- Optional username for automatic initial administrator creation on startup
+    username: ""
+    # -- Password for the initial administrator (>= 12 chars). Ignored if existingSecret is set.
+    password: ""
+    # -- Key in existingSecret (or chart secret) for the initial admin password
+    passwordKey: admin-password
+
+# ------------------------------------------------------------------------------
+# Backend (Perl / Mojolicious)
+# ------------------------------------------------------------------------------
+backend:
+  # -- Number of backend replicas (keep 1 when using ReadWriteOnce storage)
+  replicaCount: 1
+  image:
+    registry: ghcr.io
+    repository: rexops/repositorio
+    # -- Overrides chart appVersion when set
+    tag: ""
+    pullPolicy: IfNotPresent
+
+  # -- Mojolicious server mode: prefork or daemon
+  serverMode: prefork
+  # -- Log level (debug, info, warn, error, fatal)
+  logLevel: info
+  # -- Optional path to the trivy executable (REPOSITORIO_TRIVY)
+  trivyPath: ""
+  # -- Number of 1-second retries when waiting for PostgreSQL on startup
+  dbInitRetries: 30
+
+  service:
+    type: ClusterIP
+    port: 3002
+    annotations: {}
+
+  # -- Deployment strategy override. Defaults to Recreate when repositories PVC uses ReadWriteOnce.
+  strategy: {}
+
+  podAnnotations: {}
+  podLabels: {}
+
+  podSecurityContext:
+    fsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  resources: {}
+  #   requests:
+  #     cpu: 200m
+  #     memory: 256Mi
+  #   limits:
+  #     cpu: "2"
+  #     memory: 1Gi
+
+  # Note: GET / returns 404 when no repositories exist yet; tcpSocket matches the Dockerfile healthcheck.
+  startupProbe:
+    enabled: true
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+
+  readinessProbe:
+    enabled: true
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  livenessProbe:
+    enabled: true
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 30
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  # -- Extra environment variables for the backend container
+  extraEnv: []
+  # -- Extra envFrom entries for the backend container
+  extraEnvFrom: []
+  # -- Extra volumes for the backend pod
+  extraVolumes: []
+  # -- Extra volumeMounts for the backend container
+  extraVolumeMounts: []
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  pdb:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+# ------------------------------------------------------------------------------
+# Admin Web UI (Next.js)
+# ------------------------------------------------------------------------------
+admin:
+  replicaCount: 1
+  image:
+    registry: ghcr.io
+    repository: rexops/repositorio-admin
+    # -- Overrides chart appVersion when set
+    tag: ""
+    pullPolicy: IfNotPresent
+
+  # -- Override backend API URL (defaults to http://<fullname>-backend:<backend.service.port>)
+  apiUrl: ""
+  # -- Set Secure flag on session cookies. Keep true behind TLS Ingress; set false only for plain HTTP.
+  cookieSecure: true
+
+  service:
+    type: ClusterIP
+    port: 3001
+    annotations: {}
+
+  podAnnotations: {}
+  podLabels: {}
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  resources: {}
+  #   requests:
+  #     cpu: 100m
+  #     memory: 128Mi
+  #   limits:
+  #     cpu: 500m
+  #     memory: 512Mi
+
+  startupProbe:
+    enabled: true
+    httpGet:
+      path: /admin
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 24
+
+  readinessProbe:
+    enabled: true
+    httpGet:
+      path: /admin
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  livenessProbe:
+    enabled: true
+    httpGet:
+      path: /admin
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 30
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+    targetMemoryUtilizationPercentage: ""
+
+  pdb:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+  # -- Extra environment variables for the admin container
+  extraEnv: []
+  # -- Extra envFrom entries for the admin container
+  extraEnvFrom: []
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ------------------------------------------------------------------------------
+# Persistence (Repositories & Trivy Cache)
+# ------------------------------------------------------------------------------
+persistence:
+  repositories:
+    # -- Persist /data/repositories using a PVC (recommended for production)
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 50Gi
+    existingClaim: ""
+    annotations: {}
+
+  trivyCache:
+    # -- Persist /var/cache/trivy for Trivy SBOM vulnerability databases
+    enabled: false
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    existingClaim: ""
+    annotations: {}
+
+# ------------------------------------------------------------------------------
+# Embedded PostgreSQL StatefulSet
+# ------------------------------------------------------------------------------
+postgresql:
+  # -- Deploy an embedded PostgreSQL StatefulSet. Set to false to use externalDatabase.
+  enabled: true
+  image:
+    registry: docker.io
+    repository: library/postgres
+    tag: "17-alpine"
+    pullPolicy: IfNotPresent
+
+  auth:
+    database: repositorio
+    username: repositorio
+    # -- Database password. Auto-generated and preserved across upgrades if left empty.
+    password: ""
+    # -- Existing Secret containing the PostgreSQL password
+    existingSecret: ""
+    secretKeys:
+      userPasswordKey: password
+
+  service:
+    port: 5432
+    annotations: {}
+
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    annotations: {}
+
+  podAnnotations: {}
+  podLabels: {}
+
+  podSecurityContext:
+    fsGroup: 70
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  resources: {}
+  #   requests:
+  #     cpu: 100m
+  #     memory: 256Mi
+  #   limits:
+  #     cpu: "1"
+  #     memory: 1Gi
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ------------------------------------------------------------------------------
+# External PostgreSQL Database (used when postgresql.enabled=false)
+# ------------------------------------------------------------------------------
+externalDatabase:
+  host: ""
+  port: 5432
+  database: repositorio
+  # -- PostgreSQL sslmode (disable, allow, prefer, require, verify-ca, verify-full)
+  sslMode: prefer
+  # -- Optional full dbi:Pg: DSN (overrides host/port/database/sslMode)
+  dsn: ""
+  username: repositorio
+  password: ""
+  existingSecret: ""
+  # -- Optional key in existingSecret for username (falls back to externalDatabase.username)
+  existingSecretUserKey: ""
+  # -- Key in existingSecret for password
+  existingSecretPasswordKey: password
+  # -- Optional key in existingSecret for a full REPOSITORIO_DB_DSN
+  existingSecretDsnKey: ""
+
+# ------------------------------------------------------------------------------
+# Kubernetes Ingress (routes /admin -> Admin UI, / -> Backend)
+# ------------------------------------------------------------------------------
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+  hosts:
+    - host: repo.example.com
+  tls: []
+  #   - secretName: repositorio-tls
+  #     hosts:
+  #       - repo.example.com
+
+# ------------------------------------------------------------------------------
+# Optional Docker / OCI Container Registry Server
+# ------------------------------------------------------------------------------
+registry:
+  # -- Deploy a dedicated Docker/OCI Distribution v2 registry server pod
+  enabled: false
+  # -- Repository name in Repositorio configuration/database
+  repositoryName: docker
+  # -- Local directory under RepositoryRoot for OCI data
+  localPath: docker-images
+  # -- Render a <Repository> block in /etc/rex/repositorio.conf and import it via --db-import
+  configureInConf: true
+
+  replicaCount: 1
+  image:
+    # -- Defaults to backend.image when empty
+    registry: ""
+    repository: ""
+    tag: ""
+    pullPolicy: ""
+
+  serverMode: prefork
+  logLevel: info
+  # -- Optional max blob upload size in bytes (REPOSITORIO_REGISTRY_MAX_UPLOAD_SIZE, default 10 GiB)
+  maxUploadSize: ""
+  # -- Retries waiting for PostgreSQL during initContainer
+  dbInitRetries: 60
+
+  auth:
+    # -- Require HTTP Basic Auth on /v2 endpoints
+    enabled: false
+    username: ""
+    password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: password
+
+  persistence:
+    # -- Storage mode: "shared" (uses persistence.repositories PVC so Admin UI can inspect manifests)
+    #    or "dedicated" (creates/uses a separate PVC; Admin UI cannot inspect local OCI blobs without shared storage)
+    mode: shared
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 50Gi
+    existingClaim: ""
+    annotations: {}
+
+  service:
+    type: ClusterIP
+    port: 5000
+    annotations: {}
+
+  # -- Deployment strategy override. Defaults to Recreate when using a ReadWriteOnce PVC.
+  strategy: {}
+
+  podAnnotations: {}
+  podLabels: {}
+
+  podSecurityContext:
+    fsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  resources: {}
+
+  startupProbe:
+    enabled: true
+    httpGet:
+      path: /
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+
+  readinessProbe:
+    enabled: true
+    httpGet:
+      path: /
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  livenessProbe:
+    enabled: true
+    httpGet:
+      path: /
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 30
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    #   nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    hosts:
+      - host: registry.example.com
+    tls: []
+    #   - secretName: repositorio-registry-tls
+    #     hosts:
+    #       - registry.example.com
+
+  pdb:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+  extraEnv: []
+  extraEnvFrom: []
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
