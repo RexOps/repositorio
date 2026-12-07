@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-repositorio}
+      POSTGRES_USER: ${POSTGRES_USER:-repositorio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-repositorio}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-repositorio} -d $${POSTGRES_DB:-repositorio}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    image: ghcr.io/${GHCR_OWNER:-rexops}/repositorio:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: backend
+      args:
+        INSTALL_TRIVY: ${INSTALL_TRIVY:-false}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      REPOSITORIO_DB_DSN: "dbi:Pg:dbname=${POSTGRES_DB:-repositorio};host=postgres;port=5432"
+      REPOSITORIO_DB_USER: ${POSTGRES_USER:-repositorio}
+      REPOSITORIO_DB_PASSWORD: ${POSTGRES_PASSWORD:-repositorio}
+      REPOSITORIO_JWT_SECRET: ${REPOSITORIO_JWT_SECRET:-}
+      REPOSITORIO_ADMIN_USER: ${REPOSITORIO_ADMIN_USER:-}
+      REPOSITORIO_ADMIN_PASSWORD: ${REPOSITORIO_ADMIN_PASSWORD:-}
+      MOJO_REVERSE_PROXY: "1"
+      MOJO_LOG_LEVEL: ${MOJO_LOG_LEVEL:-info}
+    volumes:
+      - repo_data:/data/repositories
+      - trivy_cache:/var/cache/trivy
+      # Optional: mount a custom configuration file
+      # - ./repositorio.conf:/etc/rex/repositorio.conf:ro
+
+  admin:
+    image: ghcr.io/${GHCR_OWNER:-rexops}/repositorio-admin:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: admin
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      REPOSITORIO_API_URL: http://backend:3002
+      REPOSITORIO_COOKIE_SECURE: ${REPOSITORIO_COOKIE_SECURE:-false}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+    ports:
+      - "${REPOSITORIO_HTTP_PORT:-8080}:80"
+      - "${REPOSITORIO_HTTPS_PORT:-8443}:443"
+    environment:
+      REPOSITORIO_SITE_ADDRESS: ${REPOSITORIO_SITE_ADDRESS:-:80}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  repo_data:
+  trivy_cache:
+  caddy_data:
+  caddy_config:
