@@ -121,7 +121,7 @@ sub operation_details {
 sub start_operation {
   my ($self) = @_;
   return $self->_with_auth(sub {
-    my ($db) = @_;
+    my ($db, undef, $auth) = @_;
     my $data = $self->_json_body;
     my ($name, $kind, $tag, $source) = @{$data}{qw(repository kind tag source)};
     my $config = $self->_database_config($db);
@@ -130,6 +130,8 @@ sub start_operation {
       unless $repo && ($repo->{type} // '') ne 'Docker' && length($repo->{local} // '');
     return $self->_error(400, 'Unbekannter Auftrag.')
       unless defined $kind && $kind =~ /\A(?:mirror|snapshot|delete_snapshot|delete_mirror|storage|osv)\z/;
+    return $self->_forbidden
+      if $kind eq 'storage' && !$auth->{permissions}->{statistics_manage};
     return $self->_error(400, 'Für dieses Repository ist keine Quelladresse konfiguriert.')
       if $kind eq 'mirror' && !length($repo->{url} // '');
     return $self->_error(400, 'Dieser Pakettyp wird für die Synchronisierung im Admin-Bereich nicht unterstützt.')

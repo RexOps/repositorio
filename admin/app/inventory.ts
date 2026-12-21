@@ -49,7 +49,7 @@ function isRepository(value: unknown): value is Repository {
       typeof download.parallelism === "number"));
 }
 
-export async function getInventory(token: string): Promise<Inventory> {
+export async function getInventory(token?: string): Promise<Inventory> {
   try {
     const response = await requestAdmin("/repositories", undefined, token);
     if (response.status === 401) return { mode: "unauthorized" };

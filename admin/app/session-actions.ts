@@ -1,6 +1,8 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { requestAdmin, sessionCookie, sessionPattern, sessionToken } from "./admin-api";
 
@@ -20,6 +22,7 @@ export async function login(_previous: FormState, form: FormData): Promise<FormS
   const t = await getTranslations("auth.errors");
   const username = form.get("username");
   const password = form.get("password");
+  const redirectTo = form.get("redirectTo") === "/" ? "/" : undefined;
   if (typeof username !== "string" || typeof password !== "string" ||
       !username.trim() || username.length > 64 || !password || password.length > 256) {
     return { error: t("missingCredentials") };
@@ -43,10 +46,13 @@ export async function login(_previous: FormState, form: FormData): Promise<FormS
     }
 
     (await cookies()).set(sessionCookie, token, cookieOptions(expiresIn));
-    return {};
+    revalidatePath("/", "layout");
   } catch {
     return { error: t("loginUnavailable") };
   }
+
+  if (redirectTo) redirect(redirectTo);
+  return {};
 }
 
 export async function logout(): Promise<FormState> {
@@ -59,6 +65,7 @@ export async function logout(): Promise<FormState> {
     }
 
     (await cookies()).set(sessionCookie, "", cookieOptions(0));
+    revalidatePath("/", "layout");
     return {};
   } catch {
     return { error: t("logoutUnavailable") };

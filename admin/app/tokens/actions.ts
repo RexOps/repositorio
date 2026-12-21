@@ -3,8 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { getTranslations } from "next-intl/server";
 import { requestAdmin, sessionToken, type AdminEndpoint } from "../admin-api";
+import type { TokenScope } from "../auth";
 
-export type TokenScope = "infrastructure" | "admin";
+export type { TokenScope };
 export type TokenStatus = "active" | "expired" | "revoked";
 
 export type ApiTokenRecord = {
@@ -38,7 +39,10 @@ export async function createApiToken(_: TokenActionState, fields: FormData): Pro
   if (!session) return { error: tAuth("reauthenticate") };
 
   const name = typeof fields.get("name") === "string" ? (fields.get("name") as string).trim() : "";
-  const scope = fields.get("scope") === "admin" ? "admin" : "infrastructure";
+  const rawScope = fields.get("scope");
+  const scope: TokenScope = rawScope === "admin" || rawScope === "repository" || rawScope === "infrastructure"
+    ? rawScope
+    : "infrastructure";
   const rawDays = typeof fields.get("expiresInDays") === "string" ? (fields.get("expiresInDays") as string).trim() : "90";
   const days = Number.parseInt(rawDays, 10);
 
@@ -57,6 +61,7 @@ export async function createApiToken(_: TokenActionState, fields: FormData): Pro
     }, session);
 
     if (response.status === 401) return { error: tAuth("sessionExpired") };
+    if (response.status === 403) return { error: tAuth("forbidden") };
     const data = await response.json();
     if (!response.ok) {
       return { error: typeof data?.error === "string" ? data.error : t("createFailed") };
@@ -87,6 +92,7 @@ export async function revokeApiToken(_: TokenActionState, fields: FormData): Pro
   try {
     const response = await requestAdmin(endpoint, { method: "DELETE" }, session);
     if (response.status === 401) return { error: tAuth("sessionExpired") };
+    if (response.status === 403) return { error: tAuth("forbidden") };
     if (!response.ok) {
       const data = await response.json();
       return { error: typeof data?.error === "string" ? data.error : t("revokeFailed") };

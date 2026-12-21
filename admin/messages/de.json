@@ -8,7 +8,8 @@
       "registry": "Container-Registry · Repositorio",
       "security": "CVE / OSV · Repositorio",
       "infrastructure": "Infrastruktur · Repositorio",
-      "tokens": "API-Tokens · Repositorio"
+      "tokens": "API-Tokens · Repositorio",
+      "users": "Benutzer · Repositorio"
     }
   },
   "common": {
@@ -44,7 +45,8 @@
     "registry": "Container-Registry",
     "security": "CVE / OSV",
     "infrastructure": "Infrastruktur",
-    "tokens": "API-Tokens"
+    "tokens": "API-Tokens",
+    "users": "Benutzer"
   },
   "auth": {
     "signInTitle": "Anmelden",
@@ -56,13 +58,16 @@
     "unconfiguredNotice": "Für die Anmeldung muss die Repositorio-API über {envVar} verbunden sein.",
     "signOut": "Abmelden",
     "signingOut": "Abmeldung …",
+    "anonymousLabel": "anonymous",
+    "backToAnonymous": "Zurück zur Übersicht als anonymous",
     "errors": {
       "missingCredentials": "Bitte gib Benutzernamen und Passwort ein.",
       "invalidCredentials": "Anmeldung fehlgeschlagen. Prüfe deine Zugangsdaten oder versuche es später erneut.",
       "loginUnavailable": "Die Anmeldung ist gerade nicht verfügbar.",
       "logoutUnavailable": "Die Abmeldung ist gerade nicht verfügbar. Bitte versuche es erneut.",
       "reauthenticate": "Bitte melde dich erneut an.",
-      "sessionExpired": "Deine Anmeldung ist abgelaufen."
+      "sessionExpired": "Deine Anmeldung ist abgelaufen.",
+      "forbidden": "Für diese Aktion fehlen dir die erforderlichen Berechtigungen."
     }
   },
   "errors": {
@@ -359,6 +364,7 @@
     "scope": "Berechtigungs-Scope",
     "scopeOptions": {
       "infrastructure": "Infrastruktur (Service Tree & SBOMs)",
+      "repository": "Repository (Repositories, Mirror, Registry & CVE/OSV)",
       "admin": "Administrator (Vollzugriff)"
     },
     "expiresInDays": "Laufzeit (Tage)",
@@ -386,6 +392,7 @@
     "revoking": "Widerrufe…",
     "scopeLabels": {
       "infrastructure": "Infrastruktur",
+      "repository": "Repository",
       "admin": "Administrator"
     },
     "statusLabels": {
@@ -394,7 +401,8 @@
       "revoked": "Widerrufen"
     },
     "errors": {
-      "loadFailed": "Die API-Tokens konnten nicht geladen werden. Prüfe, ob die Datenbank mit --db-init aktualisiert wurde."
+      "loadFailed": "Die API-Tokens konnten nicht geladen werden. Prüfe, ob die Datenbank mit --db-init aktualisiert wurde.",
+      "forbidden": "Für die Verwaltung von API-Tokens ist ein angemeldetes Benutzerkonto mit entsprechender Rolle erforderlich."
     },
     "actions": {
       "invalidName": "Gib einen Token-Namen mit 1 bis 120 Zeichen ein.",
@@ -831,6 +839,172 @@
       "noneFound": "Für diesen Bereich wurden keine Schwachstellen gefunden.",
       "detailsTitle": "Schwachstellen-Details",
       "detailsPrompt": "Wähle links einen Eintrag aus, um betroffene Pakete, Dienste und Fix-Versionen anzuzeigen."
+    }
+  },
+  "users": {
+    "title": "Benutzerverwaltung",
+    "subtitle": "Benutzerkonten, Rollen und den anonymen Standardzugriff verwalten.",
+    "createButton": "Benutzer anlegen",
+    "tabsAria": "Bereiche der Benutzerverwaltung",
+    "tabs": {
+      "users": "Benutzer",
+      "roles": "Rollen & Berechtigungen"
+    },
+    "saving": "Speichert …",
+    "saveChanges": "Änderungen speichern",
+    "demoNotice": "Im Beispieldaten-Modus sind Änderungen deaktiviert.",
+    "status": {
+      "active": "Aktiv",
+      "disabled": "Gesperrt"
+    },
+    "kpi": {
+      "total": "Benutzer gesamt",
+      "exclSystem": "exkl. Systemkonto",
+      "active": "Aktive Konten",
+      "disabled": "Gesperrt",
+      "anonymous": "Anonymer Zugriff"
+    },
+    "roles": {
+      "read_only": {
+        "name": "Nur Lesen",
+        "description": "Lesezugriff auf alle Bereiche ohne Änderungsrechte.",
+        "shortDescription": "Lesezugriff ohne Änderungsrechte."
+      },
+      "admin": {
+        "name": "Admin",
+        "description": "Vollzugriff auf alle Bereiche, Benutzerverwaltung, anonymous-Konfiguration und globale API-Tokens.",
+        "shortDescription": "Uneingeschränkter Vollzugriff auf System, Benutzer, Rollen und API-Tokens."
+      },
+      "repository_manager": {
+        "name": "Repository-Manager",
+        "description": "Verwaltung von Repositories, Mirror & Snapshots, Container-Registry, CVE / OSV und Statistiken.",
+        "shortDescription": "Verwaltet Paket-Repositories, Mirror, Snapshots, Container-Registry und CVE/OSV."
+      },
+      "service_tree_manager": {
+        "name": "Service-Tree Manager",
+        "description": "Verwaltung von Infrastruktur / Service Tree, Gruppen, Verbindungen, SBOM-Uploads und Ausfallanalyse.",
+        "shortDescription": "Verwaltet Infrastruktur-Topologie, Service Tree, SBOMs und Schwachstellenanalyse."
+      }
+    },
+    "anonymous": {
+      "systemBadge": "Systemkonto",
+      "notDeletable": "Nicht löschbar",
+      "description": "Wird automatisch verwendet, wenn jemand ohne Anmeldung auf Repositorio zugreift.",
+      "enabledLabel": "Anonymer Zugriff aktiv",
+      "disabledLabel": "Deaktiviert",
+      "disableHint": "Bei Deaktivierung ist für jeden Zugriff eine Anmeldung erforderlich.",
+      "rolesHeading": "Standardrollen für anonymous (Mehrfachauswahl)",
+      "securityHint": "Hinweis: Schreibrollen oder Admin-Rechte für anonymous erlauben Änderungen ohne Anmeldung.",
+      "elevatedWarning": "Warnung: Mit den gewählten Rollen können Besucher ohne Anmeldung Änderungen vornehmen."
+    },
+    "table": {
+      "heading": "Registrierte Benutzer ({count})",
+      "searchLabel": "Benutzername suchen",
+      "searchPlaceholder": "Benutzername suchen …",
+      "roleFilterLabel": "Rolle filtern",
+      "allRoles": "Alle Rollen",
+      "statusFilterLabel": "Status filtern",
+      "allStatuses": "Alle Status",
+      "columns": {
+        "username": "Benutzername",
+        "roles": "Rollen",
+        "status": "Status",
+        "apiTokens": "API-Tokens",
+        "lastLogin": "Letzte Anmeldung",
+        "actions": "Aktionen"
+      },
+      "edit": "Bearbeiten",
+      "disable": "Sperren",
+      "enable": "Entsperren",
+      "delete": "Löschen",
+      "noMatches": "Keine passenden Benutzer gefunden."
+    },
+    "protected": {
+      "self": "Du kannst dein eigenes Konto nicht sperren, löschen oder dir Admin-Rechte entziehen.",
+      "lastAdmin": "Der letzte aktive Administrator ist geschützt."
+    },
+    "drawer": {
+      "createTitle": "Benutzer anlegen",
+      "editTitle": "Benutzer bearbeiten",
+      "closeAria": "Dialog schließen",
+      "accountSection": "Kontodaten",
+      "usernameLabel": "Benutzername",
+      "usernamePlaceholder": "z. B. k.hoffmann",
+      "usernameHint": "3–64 Zeichen (Buchstaben, Ziffern, ., _, -). „anonymous“ ist reserviert.",
+      "statusLabel": "Kontostatus",
+      "statusHint": "Gesperrte Konten können sich nicht anmelden; aktive Sitzungen werden sofort beendet.",
+      "rolesSection": "Rollen (Mehrfachauswahl)",
+      "rolesHint": "Ein Benutzer kann mehrere Rollen kombinieren. Berechtigungen werden additiv zusammengeführt.",
+      "passwordSection": "Passwort",
+      "passwordResetSection": "Passwort zurücksetzen",
+      "newPassword": "Neues Passwort",
+      "confirmPassword": "Passwort bestätigen",
+      "passwordPlaceholder": "Mind. 12 Zeichen",
+      "keepPasswordPlaceholder": "Leer lassen, um aktuelles zu behalten",
+      "confirmPasswordPlaceholder": "Neues Passwort wiederholen",
+      "passwordHint": "Mindestens 12 bis maximal 256 Zeichen.",
+      "revokeSessions": "Alle aktiven Sitzungen nach Passwortänderung abmelden",
+      "apiTokensSection": "API-Tokens",
+      "apiTokenCount": "{count, plural, =0 {Keine aktiven API-Tokens für {username}} one {# aktiver API-Token für {username}} other {# aktive API-Tokens für {username}}}",
+      "openTokens": "API-Tokens öffnen →",
+      "deleteUser": "Benutzer löschen",
+      "confirmDelete": "Löschen bestätigen",
+      "deleting": "Löscht …",
+      "cancel": "Abbrechen",
+      "createSubmit": "Benutzer anlegen"
+    },
+    "matrix": {
+      "heading": "Berechtigungsmatrix",
+      "subtitle": "Übersicht der Zugriffsrechte je Rolle und Bereich. Benutzer mit mehreren Rollen erhalten die Summe aller enthaltenen Rechte.",
+      "userCount": "{count, plural, one {# Benutzer} other {# Benutzer}}",
+      "anonymousSummary": "Standardkonto ohne Anmeldung · Aktuell: {roles}",
+      "configureAnonymous": "Konfigurieren →",
+      "columns": {
+        "area": "Bereich",
+        "anonymous": "anonymous ({roles})"
+      },
+      "areas": {
+        "repositories": "Repositories",
+        "mirror": "Mirror & Snapshots",
+        "registry": "Container-Registry",
+        "statistics": "Statistiken",
+        "security": "CVE / OSV",
+        "infrastructure": "Infrastruktur / Service Tree",
+        "tokens": "API-Tokens",
+        "users": "Benutzer & Rollen"
+      },
+      "levels": {
+        "full": "Vollzugriff",
+        "fullAll": "Vollzugriff (alle)",
+        "manage": "Verwalten",
+        "read": "Lesen",
+        "own": "Eigene Tokens",
+        "none": "Kein Zugriff"
+      },
+      "legend": "Wenn dem Systemkonto anonymous zusätzliche Rollen zugewiesen werden, gelten die entsprechenden Rechte ohne Anmeldung. API-Tokens sind für anonymous grundsätzlich gesperrt."
+    },
+    "errors": {
+      "loadFailed": "Die Benutzerverwaltung konnte nicht geladen werden. Prüfe, ob die Datenbank mit --db-init aktualisiert wurde.",
+      "forbidden": "Für die Benutzerverwaltung ist die Rolle Admin erforderlich."
+    },
+    "actions": {
+      "invalidUsername": "Gib einen Benutzernamen mit 3 bis 64 Zeichen ein (Buchstaben, Ziffern, ., _, -).",
+      "reservedUsername": "Der Benutzername „anonymous“ ist für das Systemkonto reserviert.",
+      "missingRoles": "Wähle mindestens eine Rolle aus.",
+      "invalidPassword": "Das Passwort muss zwischen 12 und 256 Zeichen lang sein.",
+      "passwordMismatch": "Die Passwörter stimmen nicht überein.",
+      "anonymousMissingRoles": "Wähle mindestens eine Rolle, solange der anonyme Zugriff aktiv ist.",
+      "createFailed": "Das Benutzerkonto konnte nicht angelegt werden.",
+      "updateFailed": "Das Benutzerkonto konnte nicht aktualisiert werden.",
+      "deleteFailed": "Das Benutzerkonto konnte nicht gelöscht werden.",
+      "anonymousSaveFailed": "Die Einstellungen für anonymous konnten nicht gespeichert werden.",
+      "unavailable": "Die Benutzerverwaltung ist gerade nicht erreichbar.",
+      "created": "Benutzer „{username}“ angelegt.",
+      "updated": "Benutzer „{username}“ aktualisiert.",
+      "disabled": "Benutzer „{username}“ gesperrt.",
+      "enabled": "Benutzer „{username}“ entsperrt.",
+      "deleted": "Benutzer „{username}“ gelöscht.",
+      "anonymousSaved": "Einstellungen für anonymous gespeichert."
     }
   }
 }
