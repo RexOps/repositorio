@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import { isLocale, defaultLocale } from "../../i18n/config";
-import { adminOrigin, sessionToken } from "../admin-api";
+import { resolvePrincipal } from "../auth";
 import { AdminFrame } from "../frame";
 import { getDemoRepositories, getInventory } from "../inventory";
 import { LoginForm } from "../login-form";
@@ -74,9 +74,24 @@ export default async function ManagementPage({ params, searchParams }: {
     </AdminFrame>;
   }
 
-  const configured = Boolean(adminOrigin());
-  const token = await sessionToken();
-  if (!configured || !token) return <LoginForm configured={configured} />;
+  const auth = await resolvePrincipal();
+  if (auth.status === "unconfigured") return <LoginForm configured={false} />;
+  if (auth.status === "unauthenticated") {
+    return <LoginForm configured expired={auth.expired} allowAnonymousReturn={auth.anonymousEnabled} />;
+  }
+  if (auth.status === "unavailable") {
+    const tErrors = await getTranslations("errors");
+    return <AdminFrame section={section}><ViewError message={tErrors("adminApiUnavailable")} /></AdminFrame>;
+  }
+
+  const { principal, token } = auth;
+  const canManage = section === "statistics"
+    ? principal.permissions.statisticsManage
+    : section === "registry"
+      ? principal.permissions.registryManage
+      : section === "security"
+        ? principal.permissions.securityManage
+        : principal.permissions.repositoriesManage;
 
   const jobId = section === "mirror" ? input.job : undefined;
   if (jobId !== undefined && !/^[1-9][0-9]{0,18}$/.test(jobId)) notFound();
@@ -86,13 +101,13 @@ export default async function ManagementPage({ params, searchParams }: {
   const inventory = await getInventory(token);
   if (inventory.mode === "unauthorized") return <LoginForm configured expired />;
   if (inventory.mode === "unavailable") {
-    return <AdminFrame section={section}><ViewError message={inventory.message} /></AdminFrame>;
+    return <AdminFrame section={section} principal={principal}><ViewError message={inventory.message} /></AdminFrame>;
   }
 
   if (jobId) {
     const tMirrors = await getTranslations("mirrors");
     const job = await fetchSection<MirrorOperation>(`/operations/${jobId}`, token);
-    return <AdminFrame section={section} username={inventory.username}>
+    return <AdminFrame section={section} principal={principal}>
       {"data" in job ? <MirrorJobView job={job.data} /> : <>
         <Link href="/mirror" className="mb-4 inline-block text-sm text-brand-strong hover:underline">{tMirrors("backToMirrors")}</Link>
         <ViewError message={job.error} />
@@ -104,8 +119,8 @@ export default async function ManagementPage({ params, searchParams }: {
   if (section === "registry") {
     for (const key of ["registry", "image", "tag"]) if (input[key]) query.set(key, input[key]);
     const registry = await fetchSection<Registry>("/registry", token, query);
-    return <AdminFrame section={section} username={inventory.username}>
-      {"data" in registry ? <RegistryView data={registry.data} editable /> : <ViewError message={registry.error} />}
+    return <AdminFrame section={section} principal={principal}>
+      {"data" in registry ? <RegistryView data={registry.data} editable={canManage} /> : <ViewError message={registry.error} />}
     </AdminFrame>;
   }
 
@@ -113,9 +128,9 @@ export default async function ManagementPage({ params, searchParams }: {
     if (!mirrorSecurity) {
       for (const key of ["ecosystem", "package", "release", "page"]) if (input[key]) query.set(key, input[key]);
       const catalog = await fetchSection<SecurityCatalog>("/security/catalog", token, query);
-      return <AdminFrame section={section} username={inventory.username}>
+      return <AdminFrame section={section} principal={principal}>
         <SecurityTabs mirrors={false} />
-        {"data" in catalog ? <CatalogView data={catalog.data} input={input} editable /> : <ViewError message={catalog.error} />}
+        {"data" in catalog ? <CatalogView data={catalog.data} input={input} editable={canManage} /> : <ViewError message={catalog.error} />}
       </AdminFrame>;
     }
     const sourceRequest = fetchSection<Security>("/security", token);
@@ -126,7 +141,7 @@ export default async function ManagementPage({ params, searchParams }: {
       sourceRequest,
       query.size ? fetchSection<Security>("/security", token, query) : Promise.resolve(null),
     ]);
-    return <AdminFrame section={section} username={inventory.username}>
+    return <AdminFrame section={section} principal={principal}>
       <SecurityTabs mirrors />
       <SecurityView
         data={report && "data" in report ? report.data : "data" in sources ? sources.data : { sources: [] }}
@@ -134,17 +149,17 @@ export default async function ManagementPage({ params, searchParams }: {
         initial={input}
         activity={activity && "data" in activity ? activity.data : emptyActivity}
         error={report && "error" in report ? report.error : "error" in sources ? sources.error : activity && "error" in activity ? activity.error : undefined}
-        editable
+        editable={canManage}
       />
     </AdminFrame>;
   }
 
   const tErrors = await getTranslations("errors");
-  if (!activity || "error" in activity) return <AdminFrame section={section} username={inventory.username}><ViewError message={activity?.error ?? tErrors("loadOperationsFailed")} /></AdminFrame>;
-  return <AdminFrame section={section} username={inventory.username}>
+  if (!activity || "error" in activity) return <AdminFrame section={section} principal={principal}><ViewError message={activity?.error ?? tErrors("loadOperationsFailed")} /></AdminFrame>;
+  return <AdminFrame section={section} principal={principal}>
     {section === "mirror"
-      ? <MirrorsView repositories={inventory.repositories} activity={activity.data} active={input.repository} editable />
-      : <StatisticsView repositories={inventory.repositories} activity={activity.data} editable />}
+      ? <MirrorsView repositories={inventory.repositories} activity={activity.data} active={input.repository} editable={canManage} />
+      : <StatisticsView repositories={inventory.repositories} activity={activity.data} editable={canManage} />}
   </AdminFrame>;
 }
 

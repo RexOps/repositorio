@@ -74,7 +74,7 @@ export type SecurityCatalog = {
   report?: { package: string; entries: CatalogAdvisory[]; page: number; hasMore: boolean };
 };
 
-export async function fetchSection<T>(path: AdminEndpoint, token: string, query?: URLSearchParams): Promise<
+export async function fetchSection<T>(path: AdminEndpoint, token?: string, query?: URLSearchParams): Promise<
   { data: T } | { error: string }
 > {
   const tErrors = await getTranslations("errors");

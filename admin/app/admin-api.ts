@@ -16,7 +16,25 @@ export async function sessionToken() {
   return token && sessionPattern.test(token) ? token : undefined;
 }
 
-export type AdminEndpoint = "/repositories" | "/session" | "/tokens" | `/tokens/${string}` | "/mirrors" | "/mirrors/download" | "/operations" | `/operations/${string}` | "/registry" | "/registry/tag" | "/security" | "/security/source" | "/security/catalog" | "/infrastructure" | `/infrastructure/${string}`;
+export type AdminEndpoint =
+  | "/repositories"
+  | "/session"
+  | "/tokens"
+  | `/tokens/${string}`
+  | "/users"
+  | "/users/anonymous"
+  | `/users/${string}`
+  | "/mirrors"
+  | "/mirrors/download"
+  | "/operations"
+  | `/operations/${string}`
+  | "/registry"
+  | "/registry/tag"
+  | "/security"
+  | "/security/source"
+  | "/security/catalog"
+  | "/infrastructure"
+  | `/infrastructure/${string}`;
 
 export function requestAdmin(path: AdminEndpoint, init?: RequestInit, token?: string, query?: URLSearchParams) {
   const origin = adminOrigin();

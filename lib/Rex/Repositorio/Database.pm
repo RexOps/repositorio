@@ -21,6 +21,23 @@ use constant {
   MAX_TOKEN_DAYS          => 365,
   MAX_TOKEN_NAME_LENGTH   => 120,
   LAST_USED_TOUCH_SECONDS => 60,
+  ANONYMOUS_USERNAME      => 'anonymous',
+};
+
+my @USER_ROLES      = qw(admin repository_manager service_tree_manager);
+my @ANONYMOUS_ROLES = qw(read_only admin repository_manager service_tree_manager);
+my @TOKEN_SCOPES    = qw(admin repository infrastructure);
+my %USER_ROLE_SET   = map { $_ => 1 } @USER_ROLES;
+my %ANON_ROLE_SET   = map { $_ => 1 } @ANONYMOUS_ROLES;
+my %TOKEN_SCOPE_SET = map { $_ => 1 } @TOKEN_SCOPES;
+
+my $USER_FIELDS = q{
+  a.username,
+  a.roles,
+  a.disabled_at,
+  CASE WHEN a.locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked,
+  to_char(a.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastLoginAt",
+  to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "createdAt"
 };
 
 my $DUMMY_PASSWORD_HASH =
@@ -94,9 +111,17 @@ sub initialize {
         username text PRIMARY KEY,
         password_hash text NOT NULL,
         failed_logins integer NOT NULL DEFAULT 0,
-        locked_until timestamptz
+        locked_until timestamptz,
+        roles jsonb NOT NULL DEFAULT '["admin"]'::jsonb,
+        disabled_at timestamptz,
+        last_login_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
     });
+    $dbh->do(q{ALTER TABLE repositorio_admins ADD COLUMN IF NOT EXISTS roles jsonb NOT NULL DEFAULT '["admin"]'::jsonb});
+    $dbh->do(q{ALTER TABLE repositorio_admins ADD COLUMN IF NOT EXISTS disabled_at timestamptz});
+    $dbh->do(q{ALTER TABLE repositorio_admins ADD COLUMN IF NOT EXISTS last_login_at timestamptz});
+    $dbh->do(q{ALTER TABLE repositorio_admins ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP});
     $dbh->do(q{
       CREATE TABLE IF NOT EXISTS repositorio_sessions (
         token_hash text PRIMARY KEY,
@@ -115,17 +140,28 @@ sub initialize {
       )
     });
     $dbh->do(q{
+      INSERT INTO repositorio_settings (key, value)
+      VALUES ('anonymous_access', '{"enabled":false,"roles":["read_only"]}')
+      ON CONFLICT (key) DO NOTHING
+    });
+    $dbh->do(q{
       CREATE TABLE IF NOT EXISTS repositorio_api_tokens (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         jti text NOT NULL UNIQUE,
         name text NOT NULL,
         username text NOT NULL REFERENCES repositorio_admins (username) ON DELETE CASCADE,
-        scope text NOT NULL CHECK (scope IN ('admin', 'infrastructure')),
+        scope text NOT NULL CHECK (scope IN ('admin', 'repository', 'infrastructure')),
         created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
         expires_at timestamptz NOT NULL,
         last_used_at timestamptz,
         revoked_at timestamptz
       )
+    });
+    $dbh->do(q{ALTER TABLE repositorio_api_tokens DROP CONSTRAINT IF EXISTS repositorio_api_tokens_scope_check});
+    $dbh->do(q{
+      ALTER TABLE repositorio_api_tokens
+        ADD CONSTRAINT repositorio_api_tokens_scope_check
+        CHECK (scope IN ('admin', 'repository', 'infrastructure'))
     });
     $dbh->do(q{
       CREATE INDEX IF NOT EXISTS repositorio_api_tokens_username
@@ -528,18 +564,367 @@ sub save_operation_progress {
   }, undef, JSON::XS->new->encode($progress), $id);
 }
 
+sub valid_user_roles {
+  my (undef, $roles) = @_;
+  return unless ref($roles) eq 'ARRAY';
+  my %seen;
+  for my $role (@$roles) {
+    return unless defined($role) && !ref($role) && $USER_ROLE_SET{$role};
+    $seen{$role} = 1;
+  }
+  my @normalized = grep { $seen{$_} } @USER_ROLES;
+  return unless @normalized;
+  return \@normalized;
+}
+
+sub valid_anonymous_roles {
+  my (undef, $roles) = @_;
+  return unless ref($roles) eq 'ARRAY';
+  my %seen;
+  for my $role (@$roles) {
+    return unless defined($role) && !ref($role) && $ANON_ROLE_SET{$role};
+    $seen{$role} = 1;
+  }
+  my @normalized = grep { $seen{$_} } @ANONYMOUS_ROLES;
+  return \@normalized;
+}
+
+sub permissions_for_roles {
+  my (undef, $roles, $is_anonymous) = @_;
+  my %has = map { $_ => 1 } @{ ref($roles) eq 'ARRAY' ? $roles : [] };
+  my $any = %has ? 1 : 0;
+  my $is_admin = $has{admin} ? 1 : 0;
+  my $is_repo  = $has{repository_manager} ? 1 : 0;
+  my $is_infra = $has{service_tree_manager} ? 1 : 0;
+  return {
+    repositories_read     => $any,
+    repositories_manage   => ($is_admin || $is_repo) ? 1 : 0,
+    statistics_read       => $any,
+    statistics_manage     => $is_admin,
+    registry_read         => $any,
+    registry_manage       => ($is_admin || $is_repo) ? 1 : 0,
+    security_read         => $any,
+    security_manage       => ($is_admin || $is_repo) ? 1 : 0,
+    infrastructure_read   => $any,
+    infrastructure_manage => ($is_admin || $is_infra) ? 1 : 0,
+    tokens_access         => (!$is_anonymous && ($is_admin || $is_repo || $is_infra)) ? 1 : 0,
+    tokens_manage_all     => (!$is_anonymous && $is_admin) ? 1 : 0,
+    users_manage          => $is_admin,
+  };
+}
+
+sub allowed_token_scopes_for_roles {
+  my (undef, $roles, $is_anonymous) = @_;
+  return [] if $is_anonymous;
+  my %has = map { $_ => 1 } @{ ref($roles) eq 'ARRAY' ? $roles : [] };
+  return ['infrastructure', 'repository', 'admin'] if $has{admin};
+  my @scopes;
+  push @scopes, 'infrastructure' if $has{service_tree_manager};
+  push @scopes, 'repository'     if $has{repository_manager};
+  return \@scopes;
+}
+
+sub permissions_for_jwt_scope {
+  my (undef, $scope) = @_;
+  $scope //= '';
+  if ($scope eq 'admin') {
+    return {
+      repositories_read     => 1,
+      repositories_manage   => 1,
+      statistics_read       => 1,
+      statistics_manage     => 1,
+      registry_read         => 1,
+      registry_manage       => 1,
+      security_read         => 1,
+      security_manage       => 1,
+      infrastructure_read   => 1,
+      infrastructure_manage => 1,
+      tokens_access         => 1,
+      tokens_manage_all     => 1,
+      users_manage          => 1,
+    };
+  }
+  if ($scope eq 'infrastructure') {
+    return {
+      repositories_read     => 0,
+      repositories_manage   => 0,
+      statistics_read       => 0,
+      statistics_manage     => 0,
+      registry_read         => 0,
+      registry_manage       => 0,
+      security_read         => 0,
+      security_manage       => 0,
+      infrastructure_read   => 1,
+      infrastructure_manage => 1,
+      tokens_access         => 0,
+      tokens_manage_all     => 0,
+      users_manage          => 0,
+    };
+  }
+  if ($scope eq 'repository') {
+    return {
+      repositories_read     => 1,
+      repositories_manage   => 1,
+      statistics_read       => 1,
+      statistics_manage     => 0,
+      registry_read         => 1,
+      registry_manage       => 1,
+      security_read         => 1,
+      security_manage       => 1,
+      infrastructure_read   => 0,
+      infrastructure_manage => 0,
+      tokens_access         => 0,
+      tokens_manage_all     => 0,
+      users_manage          => 0,
+    };
+  }
+  return {
+    repositories_read     => 0,
+    repositories_manage   => 0,
+    statistics_read       => 0,
+    statistics_manage     => 0,
+    registry_read         => 0,
+    registry_manage       => 0,
+    security_read         => 0,
+    security_manage       => 0,
+    infrastructure_read   => 0,
+    infrastructure_manage => 0,
+    tokens_access         => 0,
+    tokens_manage_all     => 0,
+    users_manage          => 0,
+  };
+}
+
+sub _decode_roles {
+  my ($raw) = @_;
+  return [] unless defined $raw;
+  return $raw if ref($raw) eq 'ARRAY';
+  my $decoded = try { JSON::XS->new->decode($raw) };
+  return ref($decoded) eq 'ARRAY' ? $decoded : [];
+}
+
+sub _format_user_row {
+  my ($row) = @_;
+  return unless $row;
+  return {
+    username      => $row->{username},
+    roles         => _decode_roles($row->{roles}),
+    status        => defined($row->{disabled_at}) ? 'disabled' : 'active',
+    locked        => $row->{locked} ? 1 : 0,
+    apiTokenCount => 0 + ($row->{apiTokenCount} // 0),
+    lastLoginAt   => $row->{lastLoginAt},
+    createdAt     => $row->{createdAt},
+  };
+}
+
 sub create_admin {
   my ($self, $username, $password) = @_;
   $username = _username($username);
   die "Use a username with 3-64 letters, digits, dots, underscores or hyphens\n" unless defined $username;
+  die "Username 'anonymous' is reserved\n" if $username eq ANONYMOUS_USERNAME;
   die "Use a password with 12-256 characters\n" unless defined $password && length($password) >= 12 && length($password) <= 256;
 
   my ($created) = $self->{dbh}->selectrow_array(q{
-    INSERT INTO repositorio_admins (username, password_hash) VALUES (?, ?)
+    INSERT INTO repositorio_admins (username, password_hash, roles) VALUES (?, ?, '["admin"]'::jsonb)
     ON CONFLICT (username) DO NOTHING RETURNING username
   }, undef, $username, _password_hash($password));
   die "Administrator '$username' already exists\n" unless defined $created;
   return $created;
+}
+
+sub create_user {
+  my ($self, $username, $password, %opts) = @_;
+  $username = _username($username);
+  die "Use a username with 3-64 letters, digits, dots, underscores or hyphens\n" unless defined $username;
+  die "Username 'anonymous' is reserved\n" if $username eq ANONYMOUS_USERNAME;
+  die "Use a password with 12-256 characters\n" unless defined $password && length($password) >= 12 && length($password) <= 256;
+  my $roles = $self->valid_user_roles($opts{roles});
+  die "Select at least one valid role\n" unless $roles;
+
+  my $disabled = $opts{disabled} ? 1 : 0;
+  my $roles_json = JSON::XS->new->encode($roles);
+  my ($created) = $self->{dbh}->selectrow_array(q{
+    INSERT INTO repositorio_admins (username, password_hash, roles, disabled_at)
+    VALUES (?, ?, CAST(? AS jsonb), CASE WHEN ?::boolean THEN CURRENT_TIMESTAMP ELSE NULL END)
+    ON CONFLICT (username) DO NOTHING RETURNING username
+  }, undef, $username, _password_hash($password), $roles_json, $disabled);
+  die "User '$username' already exists\n" unless defined $created;
+  return $self->get_user($created);
+}
+
+sub list_users {
+  my ($self) = @_;
+  my $rows = $self->{dbh}->selectall_arrayref(qq{
+    SELECT $USER_FIELDS,
+      COALESCE(tok.active_count, 0) AS "apiTokenCount"
+      FROM repositorio_admins a
+      LEFT JOIN (
+        SELECT username, COUNT(*)::integer AS active_count
+          FROM repositorio_api_tokens
+         WHERE revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+         GROUP BY username
+      ) tok ON tok.username = a.username
+     ORDER BY a.username ASC
+  }, {Slice => {}});
+  return [map { _format_user_row($_) } @$rows];
+}
+
+sub get_user {
+  my ($self, $username) = @_;
+  $username = _username($username);
+  return unless defined $username;
+  my $row = $self->{dbh}->selectrow_hashref(qq{
+    SELECT $USER_FIELDS,
+      (SELECT COUNT(*)::integer
+         FROM repositorio_api_tokens t
+        WHERE t.username = a.username
+          AND t.revoked_at IS NULL
+          AND t.expires_at > CURRENT_TIMESTAMP) AS "apiTokenCount"
+      FROM repositorio_admins a
+     WHERE a.username = ?
+  }, undef, $username);
+  return _format_user_row($row);
+}
+
+sub update_user {
+  my ($self, $username, %opts) = @_;
+  $username = _username($username);
+  return unless defined $username;
+  die "Use /users/anonymous to configure the anonymous system account\n" if $username eq ANONYMOUS_USERNAME;
+
+  my $new_roles;
+  if (exists $opts{roles}) {
+    $new_roles = $self->valid_user_roles($opts{roles});
+    die "Select at least one valid role\n" unless $new_roles;
+  }
+
+  my $new_password;
+  if (exists $opts{password} && defined $opts{password} && length $opts{password}) {
+    die "Use a password with 12-256 characters\n"
+      unless !ref($opts{password}) && length($opts{password}) >= 12 && length($opts{password}) <= 256;
+    $new_password = $opts{password};
+  }
+
+  my $password_hash = defined($new_password) ? _password_hash($new_password) : undef;
+
+  my $updated_name = $self->_transaction(sub {
+    my ($tx_dbh) = @_;
+    $tx_dbh->selectrow_array('SELECT pg_advisory_xact_lock(735979, 2)');
+    my $current = $tx_dbh->selectrow_hashref(q{
+      SELECT username, roles, disabled_at FROM repositorio_admins WHERE username = ? FOR UPDATE
+    }, undef, $username);
+    return unless $current;
+
+    my $current_roles = _decode_roles($current->{roles});
+    my $was_active_admin = !defined($current->{disabled_at}) && (grep { $_ eq 'admin' } @$current_roles);
+
+    my $target_roles = defined($new_roles) ? $new_roles : $current_roles;
+    my $target_disabled = exists $opts{disabled}
+      ? ($opts{disabled} ? 1 : 0)
+      : (defined($current->{disabled_at}) ? 1 : 0);
+    my $will_be_active_admin = !$target_disabled && (grep { $_ eq 'admin' } @$target_roles);
+
+    if ($was_active_admin && !$will_be_active_admin) {
+      my ($other_admins) = $tx_dbh->selectrow_array(q{
+        SELECT COUNT(*) FROM repositorio_admins
+         WHERE username <> ? AND disabled_at IS NULL AND roles ? 'admin'
+      }, undef, $username);
+      die "Cannot remove or disable the last active administrator\n" unless $other_admins;
+    }
+
+    my (@sets, @bind);
+    if (defined $new_roles) {
+      push @sets, 'roles = CAST(? AS jsonb)';
+      push @bind, JSON::XS->new->encode($new_roles);
+    }
+    if (exists $opts{disabled}) {
+      if ($target_disabled) {
+        push @sets, 'disabled_at = COALESCE(disabled_at, CURRENT_TIMESTAMP)';
+      } else {
+        push @sets, 'disabled_at = NULL', 'failed_logins = 0', 'locked_until = NULL';
+      }
+    }
+    if (defined $password_hash) {
+      push @sets, 'password_hash = ?', 'failed_logins = 0', 'locked_until = NULL';
+      push @bind, $password_hash;
+    }
+
+    if (@sets) {
+      my $sql = 'UPDATE repositorio_admins SET ' . join(', ', @sets) . ' WHERE username = ?';
+      $tx_dbh->do($sql, undef, @bind, $username);
+    }
+
+    if ($target_disabled || $opts{revoke_sessions}) {
+      $tx_dbh->do('DELETE FROM repositorio_sessions WHERE username = ?', undef, $username);
+    }
+    return $username;
+  });
+
+  return unless defined $updated_name;
+  return $self->get_user($updated_name);
+}
+
+sub delete_user {
+  my ($self, $username) = @_;
+  $username = _username($username);
+  return unless defined $username;
+  die "Cannot delete the anonymous system account\n" if $username eq ANONYMOUS_USERNAME;
+
+  return $self->_transaction(sub {
+    my ($tx_dbh) = @_;
+    $tx_dbh->selectrow_array('SELECT pg_advisory_xact_lock(735979, 2)');
+    my $current = $tx_dbh->selectrow_hashref(q{
+      SELECT username, roles, disabled_at FROM repositorio_admins WHERE username = ? FOR UPDATE
+    }, undef, $username);
+    return unless $current;
+
+    my $current_roles = _decode_roles($current->{roles});
+    my $was_active_admin = !defined($current->{disabled_at}) && (grep { $_ eq 'admin' } @$current_roles);
+    if ($was_active_admin) {
+      my ($other_admins) = $tx_dbh->selectrow_array(q{
+        SELECT COUNT(*) FROM repositorio_admins
+         WHERE username <> ? AND disabled_at IS NULL AND roles ? 'admin'
+      }, undef, $username);
+      die "Cannot delete the last active administrator\n" unless $other_admins;
+    }
+
+    $tx_dbh->do('DELETE FROM repositorio_admins WHERE username = ?', undef, $username);
+    return $username;
+  });
+}
+
+sub get_anonymous_config {
+  my ($self) = @_;
+  my ($raw) = $self->{dbh}->selectrow_array("SELECT value FROM repositorio_settings WHERE key = 'anonymous_access'");
+  if (defined $raw && length $raw) {
+    my $decoded = try { JSON::XS->new->decode($raw) };
+    if (ref($decoded) eq 'HASH') {
+      my $roles = $self->valid_anonymous_roles($decoded->{roles});
+      return {
+        enabled => $decoded->{enabled} ? 1 : 0,
+        roles   => $roles // ['read_only'],
+      };
+    }
+  }
+  return {enabled => 0, roles => ['read_only']};
+}
+
+sub set_anonymous_config {
+  my ($self, $enabled, $roles) = @_;
+  $enabled = $enabled ? 1 : 0;
+  my $valid_roles = $self->valid_anonymous_roles($roles);
+  die "Select valid roles for anonymous access\n" unless defined $valid_roles;
+  die "Select at least one role for anonymous access\n" if $enabled && !@$valid_roles;
+
+  my $payload = JSON::XS->new->encode({
+    enabled => $enabled ? JSON::XS::true : JSON::XS::false,
+    roles   => $valid_roles,
+  });
+  $self->{dbh}->do(q{
+    INSERT INTO repositorio_settings (key, value) VALUES ('anonymous_access', ?)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  }, undef, $payload);
+  return {enabled => $enabled, roles => $valid_roles};
 }
 
 sub login {
@@ -547,14 +932,20 @@ sub login {
   $username = _username($username);
   return unless defined $username && defined $password && length($password) && length($password) <= 256;
 
+  require Crypt::Argon2;
+  if ($username eq ANONYMOUS_USERNAME) {
+    Crypt::Argon2::argon2id_verify($DUMMY_PASSWORD_HASH, encode_utf8($password));
+    return;
+  }
+
   my $dbh = $self->{dbh};
   my $account = $dbh->selectrow_hashref(q{
-    SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
+    SELECT password_hash, roles, disabled_at,
+      CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
       FROM repositorio_admins WHERE username = ?
   }, undef, $username);
-  return if $account && $account->{locked};
+  return if $account && ($account->{locked} || defined $account->{disabled_at});
 
-  require Crypt::Argon2;
   unless ($account) {
     Crypt::Argon2::argon2id_verify($DUMMY_PASSWORD_HASH, encode_utf8($password));
     return;
@@ -565,10 +956,12 @@ sub login {
   return $self->_transaction(sub {
     my ($tx_dbh) = @_;
     my $current = $tx_dbh->selectrow_hashref(q{
-      SELECT password_hash, CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
+      SELECT password_hash, roles, disabled_at,
+        CASE WHEN locked_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS locked
         FROM repositorio_admins WHERE username = ? FOR UPDATE
     }, undef, $username);
-    return unless $current && !$current->{locked} && $current->{password_hash} eq $account->{password_hash};
+    return unless $current && !$current->{locked} && !defined($current->{disabled_at})
+      && $current->{password_hash} eq $account->{password_hash};
 
     unless ($valid) {
       $tx_dbh->do(q{
@@ -582,13 +975,22 @@ sub login {
 
     require Crypt::URandom;
     my $token = unpack 'H*', Crypt::URandom::urandom(32);
-    $tx_dbh->do('UPDATE repositorio_admins SET failed_logins = 0, locked_until = NULL WHERE username = ?', undef, $username);
+    $tx_dbh->do(q{
+      UPDATE repositorio_admins
+         SET failed_logins = 0, locked_until = NULL, last_login_at = CURRENT_TIMESTAMP
+       WHERE username = ?
+    }, undef, $username);
     $tx_dbh->do('DELETE FROM repositorio_sessions WHERE expires_at <= CURRENT_TIMESTAMP');
     $tx_dbh->do(q{
       INSERT INTO repositorio_sessions (token_hash, username, expires_at)
       VALUES (?, ?, CURRENT_TIMESTAMP + CAST(? AS integer) * INTERVAL '1 second')
     }, undef, sha256_hex($token), $username, SESSION_SECONDS);
-    return {token => $token, expiresIn => SESSION_SECONDS};
+    return {
+      token     => $token,
+      expiresIn => SESSION_SECONDS,
+      username  => $username,
+      roles     => _decode_roles($current->{roles}),
+    };
   });
 }
 
@@ -598,14 +1000,29 @@ sub _normalize_session_token {
   return lc $token;
 }
 
-sub session_user {
+sub session_account {
   my ($self, $token) = @_;
   $token = _normalize_session_token($token);
   return unless defined $token;
-  return scalar $self->{dbh}->selectrow_array(q{
-    SELECT username FROM repositorio_sessions
-     WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
+  my $row = $self->{dbh}->selectrow_hashref(q{
+    SELECT a.username, a.roles
+      FROM repositorio_sessions s
+      JOIN repositorio_admins a ON a.username = s.username
+     WHERE s.token_hash = ?
+       AND s.expires_at > CURRENT_TIMESTAMP
+       AND a.disabled_at IS NULL
   }, undef, sha256_hex($token));
+  return unless $row;
+  return {
+    username => $row->{username},
+    roles    => _decode_roles($row->{roles}),
+  };
+}
+
+sub session_user {
+  my ($self, $token) = @_;
+  my $account = $self->session_account($token);
+  return $account ? $account->{username} : undef;
 }
 
 sub revoke_session {
@@ -653,16 +1070,19 @@ sub create_api_token {
   die "Use a token name with 1-120 characters\n" unless defined $name;
 
   my $scope = $opts{scope} // 'infrastructure';
-  die "Token scope must be 'infrastructure' or 'admin'\n"
-    unless !ref($scope) && ($scope eq 'infrastructure' || $scope eq 'admin');
+  die "Token scope must be 'infrastructure', 'repository', or 'admin'\n"
+    unless !ref($scope) && $TOKEN_SCOPE_SET{$scope};
 
   my $days = $opts{expires_in_days} // DEFAULT_TOKEN_DAYS;
   die 'Token expiration must be an integer between ' . MIN_TOKEN_DAYS . ' and ' . MAX_TOKEN_DAYS . " days\n"
     unless defined($days) && !ref($days) && $days =~ /\A[0-9]+\z/
     && $days >= MIN_TOKEN_DAYS && $days <= MAX_TOKEN_DAYS;
 
-  my ($exists) = $self->{dbh}->selectrow_array('SELECT 1 FROM repositorio_admins WHERE username = ?', undef, $username);
-  die "Administrator '$username' does not exist\n" unless $exists;
+  my ($exists) = $self->{dbh}->selectrow_array(
+    'SELECT 1 FROM repositorio_admins WHERE username = ? AND disabled_at IS NULL',
+    undef, $username,
+  );
+  die "Active user '$username' does not exist\n" unless $exists;
 
   require Crypt::URandom;
   my $jti = unpack 'H*', Crypt::URandom::urandom(16);
@@ -694,8 +1114,13 @@ sub create_api_token {
 }
 
 sub list_api_tokens {
-  my ($self) = @_;
-  return $self->{dbh}->selectall_arrayref(q{
+  my ($self, %opts) = @_;
+  my ($where, @bind) = ('');
+  if (defined $opts{username}) {
+    $where = 'WHERE username = ?';
+    @bind = (_username($opts{username}) // '');
+  }
+  return $self->{dbh}->selectall_arrayref(qq{
     SELECT id::text, name, username, scope,
       CASE
         WHEN revoked_at IS NOT NULL THEN 'revoked'
@@ -707,19 +1132,25 @@ sub list_api_tokens {
       to_char(last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastUsedAt",
       to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "revokedAt"
       FROM repositorio_api_tokens
+     $where
      ORDER BY id DESC
-  }, {Slice => {}});
+  }, {Slice => {}}, @bind);
 }
 
 sub revoke_api_token {
-  my ($self, $id) = @_;
+  my ($self, $id, %opts) = @_;
   return unless defined($id) && !ref($id) && $id =~ /\A[1-9][0-9]{0,18}\z/;
-  my ($revoked) = $self->{dbh}->selectrow_array(q{
+  my ($where, @bind) = ('WHERE id = ?', $id);
+  if (defined $opts{username}) {
+    $where .= ' AND username = ?';
+    push @bind, (_username($opts{username}) // '');
+  }
+  my ($revoked) = $self->{dbh}->selectrow_array(qq{
     UPDATE repositorio_api_tokens
        SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
-     WHERE id = ?
+     $where
     RETURNING id::text
-  }, undef, $id);
+  }, undef, @bind);
   return $revoked;
 }
 
@@ -728,9 +1159,15 @@ sub authenticate_bearer {
   return unless defined $token && !ref($token) && length($token);
 
   if (defined(my $normalized = _normalize_session_token($token))) {
-    my $username = $self->session_user($normalized);
-    return unless defined $username;
-    return {username => $username, scope => 'admin', authType => 'session'};
+    my $account = $self->session_account($normalized);
+    return unless $account;
+    return {
+      username    => $account->{username},
+      roles       => $account->{roles},
+      authType    => 'session',
+      isAnonymous => 0,
+      permissions => $self->permissions_for_roles($account->{roles}, 0),
+    };
   }
 
   return unless $token =~ /\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/;
@@ -741,12 +1178,18 @@ sub authenticate_bearer {
   return unless $claims;
 
   my $row = $self->{dbh}->selectrow_hashref(q{
-    SELECT id::text, username, scope
-      FROM repositorio_api_tokens
-     WHERE jti = ? AND username = ? AND scope = ?
-       AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+    SELECT t.id::text, t.username, t.scope, a.roles
+      FROM repositorio_api_tokens t
+      JOIN repositorio_admins a ON a.username = t.username
+     WHERE t.jti = ? AND t.username = ? AND t.scope = ?
+       AND t.revoked_at IS NULL AND t.expires_at > CURRENT_TIMESTAMP
+       AND a.disabled_at IS NULL
   }, undef, $claims->{jti}, $claims->{sub}, $claims->{scope});
   return unless $row;
+
+  my $user_roles = _decode_roles($row->{roles});
+  my $allowed_scopes = $self->allowed_token_scopes_for_roles($user_roles, 0);
+  return unless grep { $_ eq $row->{scope} } @$allowed_scopes;
 
   $self->{dbh}->do(q{
     UPDATE repositorio_api_tokens
@@ -756,11 +1199,19 @@ sub authenticate_bearer {
   }, undef, $row->{id}, LAST_USED_TOUCH_SECONDS);
 
   return {
-    username => $row->{username},
-    scope    => $row->{scope},
-    authType => 'jwt',
-    tokenId  => $row->{id},
+    username    => $row->{username},
+    scope       => $row->{scope},
+    roles       => $user_roles,
+    authType    => 'jwt',
+    tokenId     => $row->{id},
+    isAnonymous => 0,
+    permissions => $self->permissions_for_jwt_scope($row->{scope}),
   };
+}
+
+sub validate_username {
+  my (undef, $value) = @_;
+  return _username($value);
 }
 
 sub validate_token_name {

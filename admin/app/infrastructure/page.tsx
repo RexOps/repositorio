@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
 import { defaultLocale, isLocale } from "../../i18n/config";
-import { adminOrigin, requestAdmin, sessionToken } from "../admin-api";
+import { requestAdmin } from "../admin-api";
+import { resolvePrincipal } from "../auth";
 import { AdminFrame } from "../frame";
 import { LoginForm } from "../login-form";
 import { ViewError } from "../management-views";
@@ -58,11 +59,17 @@ export default async function InfrastructurePage({ searchParams }: {
     </AdminFrame>;
   }
 
-  const configured = Boolean(adminOrigin());
-  const token = await sessionToken();
-  if (!configured || !token) return <LoginForm configured={configured} />;
-
+  const auth = await resolvePrincipal();
+  if (auth.status === "unconfigured") return <LoginForm configured={false} />;
+  if (auth.status === "unauthenticated") {
+    return <LoginForm configured expired={auth.expired} allowAnonymousReturn={auth.anonymousEnabled} />;
+  }
   const tErrors = await getTranslations("infrastructure.errors");
+  if (auth.status === "unavailable") {
+    return <AdminFrame section="infrastructure"><ViewError message={tErrors("loadFailed")} /></AdminFrame>;
+  }
+  const { principal, token } = auth;
+  const canManage = principal.permissions.infrastructureManage;
 
   let data: Infrastructure & { username: string };
   try {
@@ -71,7 +78,7 @@ export default async function InfrastructurePage({ searchParams }: {
     if (!response.ok) throw new Error("Unsuccessful infrastructure request");
     data = await response.json();
   } catch {
-    return <AdminFrame section="infrastructure"><ViewError message={tErrors("loadFailed")} /></AdminFrame>;
+    return <AdminFrame section="infrastructure" principal={principal}><ViewError message={tErrors("loadFailed")} /></AdminFrame>;
   }
   const detailsId = tab === "import" ? selectedImport
     : tab === "tree" && view === "packages" ? data.latest.find(item => item.nodeId === nodeId)?.id : undefined;
@@ -103,7 +110,7 @@ export default async function InfrastructurePage({ searchParams }: {
       detailsError = tErrors("findingsLoadFailed");
     }
   }
-  return <AdminFrame section="infrastructure" username={data.username}>
-    <InfrastructureView data={data} selection={selection} details={details} scopeFindings={scopeFindings} detailsError={detailsError} editable />
+  return <AdminFrame section="infrastructure" principal={principal}>
+    <InfrastructureView data={data} selection={selection} details={details} scopeFindings={scopeFindings} detailsError={detailsError} editable={canManage} />
   </AdminFrame>;
 }

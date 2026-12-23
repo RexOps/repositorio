@@ -15,10 +15,10 @@ async function mutate(path: AdminEndpoint, init: RequestInit, notice: string, qu
   const tErrors = await getTranslations("infrastructure.errors");
 
   const token = await sessionToken();
-  if (!token) return { state: { error: tAuth("reauthenticate") } };
   try {
     const response = await requestAdmin(path, init, token, query);
     if (response.status === 401) return { state: { error: tAuth("sessionExpired") } };
+    if (response.status === 403) return { state: { error: tAuth("forbidden") } };
     const data = response.status === 204 ? null : await response.json();
     if (!response.ok) return { state: { error: typeof data?.error === "string" ? data.error : tErrors("saveFailed") } };
     revalidatePath(root);

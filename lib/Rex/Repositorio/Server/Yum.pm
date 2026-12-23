@@ -101,55 +101,79 @@ sub startup {
       return 1;
     });
     if ($database) {
-      # Session endpoints: login is public (rate-limited); logout revokes any matching opaque session.
+      # Session endpoints: login is public (rate-limited); session info resolves user or anonymous; logout revokes opaque session.
+      $admin->get('/session')->to('admin#session_info');
       $admin->post('/session')->to('admin#login');
       $admin->delete('/session')->to('admin#logout');
     }
 
     my $inventory_auth = $admin->under('/repositories')->to(
       'admin#require_auth',
-      required_scope               => 'admin',
+      required_permission          => 'repositories_read',
       allow_legacy_inventory_token => 1,
     );
     $inventory_auth->get('/')->to('admin#repositories');
 
     if ($database) {
-      my $infra_auth = $admin->under('/infrastructure')->to(
-        'admin#require_auth',
-        required_scope => 'infrastructure',
-      );
-      $infra_auth->get('/')->to('infrastructure#overview');
-      $infra_auth->get('/findings')->to('infrastructure#findings');
-      $infra_auth->post('/nodes')->to('infrastructure#save_node');
-      $infra_auth->put('/nodes/:id')->to('infrastructure#save_node');
-      $infra_auth->delete('/nodes/:id')->to('infrastructure#delete_node');
-      $infra_auth->put('/nodes/:id/position')->to('infrastructure#save_position');
-      $infra_auth->post('/links')->to('infrastructure#save_link');
-      $infra_auth->put('/links/:id')->to('infrastructure#save_link');
-      $infra_auth->delete('/links/:id')->to('infrastructure#delete_link');
-      $infra_auth->post('/imports')->to('infrastructure#upload');
-      $infra_auth->get('/imports/:id')->to('infrastructure#import_details');
-      $infra_auth->post('/imports/:id/rescan')->to('infrastructure#rescan');
+      my $require = sub {
+        my ($path, $permission) = @_;
+        return $admin->under($path)->to(
+          'admin#require_auth',
+          required_permission => $permission,
+        );
+      };
 
-      my $admin_auth = $admin->under('/')->to(
-        'admin#require_auth',
-        required_scope => 'admin',
-      );
-      $admin_auth->get('/tokens')->to('admin#list_tokens');
-      $admin_auth->post('/tokens')->to('admin#create_token');
-      $admin_auth->delete('/tokens/:id')->to('admin#revoke_token');
-      $admin_auth->post('/mirrors')->to('manage#add_mirror');
-      $admin_auth->put('/mirrors/download')->to('manage#update_mirror_download');
-      $admin_auth->get('/operations')->to('manage#operations');
-      $admin_auth->get('/operations/:id')->to('manage#operation_details');
-      $admin_auth->post('/operations')->to('manage#start_operation');
-      $admin_auth->post('/operations/control')->to('manage#control_operation');
-      $admin_auth->get('/registry')->to('manage#registry');
-      $admin_auth->delete('/registry/tag')->to('manage#delete_registry_tag');
-      $admin_auth->get('/security')->to('manage#security');
-      $admin_auth->get('/security/catalog')->to('manage#security_catalog');
-      $admin_auth->post('/security/catalog')->to('manage#refresh_security_catalog');
-      $admin_auth->put('/security/source')->to('manage#update_security_source');
+      my $infra_read = $require->('/infrastructure', 'infrastructure_read');
+      $infra_read->get('/')->to('infrastructure#overview');
+      $infra_read->get('/findings')->to('infrastructure#findings');
+      $infra_read->get('/imports/:id')->to('infrastructure#import_details');
+
+      my $infra_manage = $require->('/infrastructure', 'infrastructure_manage');
+      $infra_manage->post('/nodes')->to('infrastructure#save_node');
+      $infra_manage->put('/nodes/:id')->to('infrastructure#save_node');
+      $infra_manage->delete('/nodes/:id')->to('infrastructure#delete_node');
+      $infra_manage->put('/nodes/:id/position')->to('infrastructure#save_position');
+      $infra_manage->post('/links')->to('infrastructure#save_link');
+      $infra_manage->put('/links/:id')->to('infrastructure#save_link');
+      $infra_manage->delete('/links/:id')->to('infrastructure#delete_link');
+      $infra_manage->post('/imports')->to('infrastructure#upload');
+      $infra_manage->post('/imports/:id/rescan')->to('infrastructure#rescan');
+
+      my $tokens_auth = $require->('/tokens', 'tokens_access');
+      $tokens_auth->get('/')->to('admin#list_tokens');
+      $tokens_auth->post('/')->to('admin#create_token');
+      $tokens_auth->delete('/:id')->to('admin#revoke_token');
+
+      my $repos_read = $require->('/', 'repositories_read');
+      $repos_read->get('/operations')->to('manage#operations');
+      $repos_read->get('/operations/:id')->to('manage#operation_details');
+
+      my $repos_manage = $require->('/', 'repositories_manage');
+      $repos_manage->post('/mirrors')->to('manage#add_mirror');
+      $repos_manage->put('/mirrors/download')->to('manage#update_mirror_download');
+      $repos_manage->post('/operations')->to('manage#start_operation');
+      $repos_manage->post('/operations/control')->to('manage#control_operation');
+
+      my $registry_read = $require->('/', 'registry_read');
+      $registry_read->get('/registry')->to('manage#registry');
+
+      my $registry_manage = $require->('/', 'registry_manage');
+      $registry_manage->delete('/registry/tag')->to('manage#delete_registry_tag');
+
+      my $security_read = $require->('/', 'security_read');
+      $security_read->get('/security')->to('manage#security');
+      $security_read->get('/security/catalog')->to('manage#security_catalog');
+
+      my $security_manage = $require->('/', 'security_manage');
+      $security_manage->put('/security/source')->to('manage#update_security_source');
+      $security_manage->post('/security/catalog')->to('manage#refresh_security_catalog');
+
+      my $users_auth = $require->('/users', 'users_manage');
+      $users_auth->get('/')->to('admin#list_users');
+      $users_auth->post('/')->to('admin#create_user');
+      $users_auth->put('/anonymous')->to('admin#update_anonymous');
+      $users_auth->put('/#username')->to('admin#update_user');
+      $users_auth->delete('/#username')->to('admin#delete_user');
     }
   }
   $r->get('/')->to('file#index');

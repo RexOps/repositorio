@@ -19,6 +19,7 @@ use constant {
 
 my %VALID_SCOPES = (
   admin          => 1,
+  repository     => 1,
   infrastructure => 1,
 );
 

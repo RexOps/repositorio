@@ -15,7 +15,6 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
   const tSecurity = await getTranslations("security.actions");
 
   const token = await sessionToken();
-  if (!token) return { error: tAuth("reauthenticate") };
 
   const action = form.get("action");
   let endpoint: AdminEndpoint;
@@ -79,6 +78,7 @@ export async function runAdminAction(_state: ActionState, form: FormData): Promi
       headers: { "Content-Type": "application/json" },
     }, token);
     if (response.status === 401) return { error: tAuth("reauthenticate") };
+    if (response.status === 403) return { error: tAuth("forbidden") };
     if (!response.ok) {
       const result = await response.json();
       return { error: response.status < 500 && typeof result.error === "string"

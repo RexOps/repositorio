@@ -8,7 +8,8 @@
       "registry": "Container Registry · Repositorio",
       "security": "CVE / OSV · Repositorio",
       "infrastructure": "Infrastructure · Repositorio",
-      "tokens": "API Tokens · Repositorio"
+      "tokens": "API Tokens · Repositorio",
+      "users": "Users · Repositorio"
     }
   },
   "common": {
@@ -44,7 +45,8 @@
     "registry": "Container Registry",
     "security": "CVE / OSV",
     "infrastructure": "Infrastructure",
-    "tokens": "API Tokens"
+    "tokens": "API Tokens",
+    "users": "Users"
   },
   "auth": {
     "signInTitle": "Sign in",
@@ -56,13 +58,16 @@
     "unconfiguredNotice": "To sign in, the Repositorio API must be connected via {envVar}.",
     "signOut": "Sign out",
     "signingOut": "Signing out …",
+    "anonymousLabel": "anonymous",
+    "backToAnonymous": "Back to overview as anonymous",
     "errors": {
       "missingCredentials": "Please enter username and password.",
       "invalidCredentials": "Sign-in failed. Check your credentials or try again later.",
       "loginUnavailable": "Sign-in is currently unavailable.",
       "logoutUnavailable": "Sign-out is currently unavailable. Please try again.",
       "reauthenticate": "Please sign in again.",
-      "sessionExpired": "Your session has expired."
+      "sessionExpired": "Your session has expired.",
+      "forbidden": "You do not have permission to perform this action."
     }
   },
   "errors": {
@@ -359,6 +364,7 @@
     "scope": "Permission scope",
     "scopeOptions": {
       "infrastructure": "Infrastructure (Service Tree & SBOMs)",
+      "repository": "Repository (Repositories, Mirror, Registry & CVE/OSV)",
       "admin": "Administrator (Full access)"
     },
     "expiresInDays": "Validity (days)",
@@ -386,6 +392,7 @@
     "revoking": "Revoking…",
     "scopeLabels": {
       "infrastructure": "Infrastructure",
+      "repository": "Repository",
       "admin": "Administrator"
     },
     "statusLabels": {
@@ -394,7 +401,8 @@
       "revoked": "Revoked"
     },
     "errors": {
-      "loadFailed": "The API tokens could not be loaded. Check whether the database was updated with --db-init."
+      "loadFailed": "The API tokens could not be loaded. Check whether the database was updated with --db-init.",
+      "forbidden": "Managing API tokens requires a signed-in user account with an appropriate role."
     },
     "actions": {
       "invalidName": "Enter a token label with 1 to 120 characters.",
@@ -831,6 +839,172 @@
       "noneFound": "No vulnerabilities found for this scope.",
       "detailsTitle": "Vulnerability details",
       "detailsPrompt": "Select an entry on the left to display affected packages, services, and fix versions."
+    }
+  },
+  "users": {
+    "title": "User Management",
+    "subtitle": "Manage user accounts, roles, and default anonymous access.",
+    "createButton": "Create user",
+    "tabsAria": "User management sections",
+    "tabs": {
+      "users": "Users",
+      "roles": "Roles & Permissions"
+    },
+    "saving": "Saving …",
+    "saveChanges": "Save changes",
+    "demoNotice": "Changes are disabled in sample data mode.",
+    "status": {
+      "active": "Active",
+      "disabled": "Disabled"
+    },
+    "kpi": {
+      "total": "Total users",
+      "exclSystem": "excl. system account",
+      "active": "Active accounts",
+      "disabled": "Disabled",
+      "anonymous": "Anonymous access"
+    },
+    "roles": {
+      "read_only": {
+        "name": "Read only",
+        "description": "Read-only access across all sections without modification rights.",
+        "shortDescription": "Read-only access without modification rights."
+      },
+      "admin": {
+        "name": "Admin",
+        "description": "Full access to all sections, user management, anonymous configuration, and global API tokens.",
+        "shortDescription": "Unrestricted full access to the system, users, roles, and API tokens."
+      },
+      "repository_manager": {
+        "name": "Repository Manager",
+        "description": "Manages repositories, mirrors & snapshots, container registry, CVE / OSV, and statistics.",
+        "shortDescription": "Manages package repositories, mirrors, snapshots, container registry, and CVE/OSV."
+      },
+      "service_tree_manager": {
+        "name": "Service-Tree Manager",
+        "description": "Manages infrastructure / Service Tree, groups, connections, SBOM uploads, and outage analysis.",
+        "shortDescription": "Manages infrastructure topology, Service Tree, SBOMs, and vulnerability analysis."
+      }
+    },
+    "anonymous": {
+      "systemBadge": "System account",
+      "notDeletable": "Cannot be deleted",
+      "description": "Used automatically whenever someone accesses Repositorio without signing in.",
+      "enabledLabel": "Anonymous access enabled",
+      "disabledLabel": "Disabled",
+      "disableHint": "When disabled, signing in is required for every access.",
+      "rolesHeading": "Default roles for anonymous (multi-select)",
+      "securityHint": "Note: Assigning write or Admin roles to anonymous allows changes without signing in.",
+      "elevatedWarning": "Warning: The selected roles allow visitors to make changes without signing in."
+    },
+    "table": {
+      "heading": "Registered users ({count})",
+      "searchLabel": "Search username",
+      "searchPlaceholder": "Search username …",
+      "roleFilterLabel": "Filter by role",
+      "allRoles": "All roles",
+      "statusFilterLabel": "Filter by status",
+      "allStatuses": "All statuses",
+      "columns": {
+        "username": "Username",
+        "roles": "Roles",
+        "status": "Status",
+        "apiTokens": "API Tokens",
+        "lastLogin": "Last sign-in",
+        "actions": "Actions"
+      },
+      "edit": "Edit",
+      "disable": "Disable",
+      "enable": "Enable",
+      "delete": "Delete",
+      "noMatches": "No matching users found."
+    },
+    "protected": {
+      "self": "You cannot disable, delete, or remove the Admin role from your own account.",
+      "lastAdmin": "The last active administrator is protected."
+    },
+    "drawer": {
+      "createTitle": "Create user",
+      "editTitle": "Edit user",
+      "closeAria": "Close dialog",
+      "accountSection": "Account details",
+      "usernameLabel": "Username",
+      "usernamePlaceholder": "e.g. k.hoffmann",
+      "usernameHint": "3–64 characters (letters, digits, ., _, -). “anonymous” is reserved.",
+      "statusLabel": "Account status",
+      "statusHint": "Disabled accounts cannot sign in; active sessions are terminated immediately.",
+      "rolesSection": "Roles (multi-select)",
+      "rolesHint": "A user can combine multiple roles. Permissions are merged additively.",
+      "passwordSection": "Password",
+      "passwordResetSection": "Reset password",
+      "newPassword": "New password",
+      "confirmPassword": "Confirm password",
+      "passwordPlaceholder": "At least 12 characters",
+      "keepPasswordPlaceholder": "Leave blank to keep current",
+      "confirmPasswordPlaceholder": "Repeat new password",
+      "passwordHint": "At least 12 and at most 256 characters.",
+      "revokeSessions": "Sign out all active sessions after password change",
+      "apiTokensSection": "API Tokens",
+      "apiTokenCount": "{count, plural, =0 {No active API tokens for {username}} one {# active API token for {username}} other {# active API tokens for {username}}}",
+      "openTokens": "Open API tokens →",
+      "deleteUser": "Delete user",
+      "confirmDelete": "Confirm delete",
+      "deleting": "Deleting …",
+      "cancel": "Cancel",
+      "createSubmit": "Create user"
+    },
+    "matrix": {
+      "heading": "Permissions matrix",
+      "subtitle": "Overview of access rights per role and section. Users with multiple roles receive the union of all included rights.",
+      "userCount": "{count, plural, one {# user} other {# users}}",
+      "anonymousSummary": "Default account without sign-in · Current: {roles}",
+      "configureAnonymous": "Configure →",
+      "columns": {
+        "area": "Section",
+        "anonymous": "anonymous ({roles})"
+      },
+      "areas": {
+        "repositories": "Repositories",
+        "mirror": "Mirror & Snapshots",
+        "registry": "Container Registry",
+        "statistics": "Statistics",
+        "security": "CVE / OSV",
+        "infrastructure": "Infrastructure / Service Tree",
+        "tokens": "API Tokens",
+        "users": "Users & Roles"
+      },
+      "levels": {
+        "full": "Full access",
+        "fullAll": "Full access (all)",
+        "manage": "Manage",
+        "read": "Read",
+        "own": "Own tokens",
+        "none": "No access"
+      },
+      "legend": "If additional roles are assigned to the anonymous system account, those rights apply without signing in. API tokens are always blocked for anonymous."
+    },
+    "errors": {
+      "loadFailed": "User management could not be loaded. Check whether the database was updated with --db-init.",
+      "forbidden": "The Admin role is required to access user management."
+    },
+    "actions": {
+      "invalidUsername": "Enter a username with 3 to 64 characters (letters, digits, ., _, -).",
+      "reservedUsername": "The username “anonymous” is reserved for the system account.",
+      "missingRoles": "Select at least one role.",
+      "invalidPassword": "The password must be between 12 and 256 characters long.",
+      "passwordMismatch": "The passwords do not match.",
+      "anonymousMissingRoles": "Select at least one role while anonymous access is enabled.",
+      "createFailed": "The user account could not be created.",
+      "updateFailed": "The user account could not be updated.",
+      "deleteFailed": "The user account could not be deleted.",
+      "anonymousSaveFailed": "The anonymous access settings could not be saved.",
+      "unavailable": "User management is currently unreachable.",
+      "created": "User “{username}” created.",
+      "updated": "User “{username}” updated.",
+      "disabled": "User “{username}” disabled.",
+      "enabled": "User “{username}” enabled.",
+      "deleted": "User “{username}” deleted.",
+      "anonymousSaved": "Anonymous access settings saved."
     }
   }
 }

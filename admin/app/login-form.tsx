@@ -1,12 +1,23 @@
 "use client";
 
 import { Layers3, LogOut } from "lucide-react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useActionState } from "react";
 import { LanguageSwitcher } from "./language-switcher";
 import { login, logout } from "./session-actions";
 
-export function LoginForm({ configured, expired }: { configured: boolean; expired?: boolean }) {
+export function LoginForm({
+  configured,
+  expired,
+  redirectTo,
+  allowAnonymousReturn,
+}: {
+  configured: boolean;
+  expired?: boolean;
+  redirectTo?: string;
+  allowAnonymousReturn?: boolean;
+}) {
   const t = useTranslations("auth");
   const tNav = useTranslations("nav");
   const [state, action, pending] = useActionState(login, {});
@@ -32,6 +43,7 @@ export function LoginForm({ configured, expired }: { configured: boolean; expire
           {expired && <p className="mt-2 text-sm text-muted">{t("sessionExpiredNotice")}</p>}
           {configured ? (
             <form action={action} className="mt-5 grid gap-4">
+              {redirectTo && <input type="hidden" name="redirectTo" value={redirectTo} />}
               <label className="grid gap-1.5 text-sm font-medium">
                 {t("username")}
                 <input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
@@ -51,6 +63,13 @@ export function LoginForm({ configured, expired }: { configured: boolean; expire
           ) : (
             <p className="mt-3 text-sm text-muted">
               {t.rich("unconfiguredNotice", { envVar: () => <code>REPOSITORIO_API_URL</code> })}
+            </p>
+          )}
+          {allowAnonymousReturn && (
+            <p className="mt-4 text-center text-sm">
+              <Link href="/" className="font-medium text-brand-strong hover:underline">
+                {t("backToAnonymous")}
+              </Link>
             </p>
           )}
         </div>

@@ -8,6 +8,7 @@ import {
   revokeApiToken,
   type ApiTokenRecord,
   type TokenActionState,
+  type TokenScope,
   type TokenStatus,
 } from "./actions";
 
@@ -39,12 +40,21 @@ function RevokeButton({ token, editable }: { token: ApiTokenRecord; editable: bo
   );
 }
 
-export function TokensView({ tokens, editable }: { tokens: ApiTokenRecord[]; editable: boolean }) {
+export function TokensView({
+  tokens,
+  availableScopes = ["infrastructure", "repository", "admin"],
+  editable,
+}: {
+  tokens: ApiTokenRecord[];
+  availableScopes?: TokenScope[];
+  editable: boolean;
+}) {
   const t = useTranslations("tokens");
   const tCommon = useTranslations("common");
   const format = useFormatter();
   const [state, submit, pending] = useActionState<TokenActionState, FormData>(createApiToken, {});
   const [copied, setCopied] = useState(false);
+  const scopes = availableScopes.length > 0 ? availableScopes : (["infrastructure"] as TokenScope[]);
 
   function stamp(value: string | null) {
     if (!value) return "—";
@@ -88,9 +98,10 @@ export function TokensView({ tokens, editable }: { tokens: ApiTokenRecord[]; edi
             </label>
             <label className="grid gap-1.5 text-sm font-medium text-ink">
               <span>{t("scope")}</span>
-              <select name="scope" defaultValue="infrastructure" className={field}>
-                <option value="infrastructure">{t("scopeOptions.infrastructure")}</option>
-                <option value="admin">{t("scopeOptions.admin")}</option>
+              <select name="scope" defaultValue={scopes[0]} className={field}>
+                {scopes.map((scope) => (
+                  <option key={scope} value={scope}>{t(`scopeOptions.${scope}`)}</option>
+                ))}
               </select>
             </label>
             <label className="grid gap-1.5 text-sm font-medium text-ink">
